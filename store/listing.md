@@ -1,0 +1,99 @@
+# Store listings
+
+Text and form answers for the Chrome Web Store and addons.mozilla.org (AMO). Images are in this
+folder; remake them with `npm run store-assets`. Upload `dist/arrows_end_dots_for_desmos-<version>.zip`
+(from `npm run build`) to both stores.
+
+## Shared text
+
+**Name:** Arrows & End Dots for Desmos
+
+**Summary** (132 characters at most for Chrome; it is the manifest's `description`):
+
+> Per-curve arrowheads where a Desmos graph leaves the screen (None / Ends / All) and open or closed dots where a graph ends.
+
+**Description:**
+
+```
+Add arrowheads and end dots to curves in the Desmos graphing calculator (desmos.com/calculator), one curve at a time.
+
+ARROWS
+Open a curve's style menu and choose, under the line style:
+• None (default)
+• Ends: arrows only where a branch of the graph leaves for good, such as the ends of a line or the arms of an asymptote
+• All: an arrow everywhere the graph leaves the screen
+
+END DOTS
+Switch on end dots to mark where a graph stops: a closed dot if the end point is included, an open dot if it isn't. The extension works this out from the curve itself, so y = √x {x < 4} gets a closed dot at (0, 0) and an open dot at (4, 2).
+
+SIZES
+Arrow size and dot size follow the curve's line width, or you can set them yourself under the line width.
+
+WORKS WITH YOUR GRAPHS
+• Handles y = f(x), x = g(y), polar and parametric curves, and restricted domains.
+• Arrows and dots redraw as you pan, zoom, edit or drag a slider.
+• Settings are saved in the graph. The arrows and dots are ordinary Desmos expressions in one folder, so a saved or shared graph still shows them, as last drawn, to people who don't have the extension.
+• The extension's own edits never enter the undo history, so Ctrl+Z only undoes your changes.
+
+SETTINGS
+Click the toolbar icon to choose whether the folder of generated expressions is marked as a Desmos "secret" folder, and how often arrows and dots redraw while you pan or zoom.
+
+PRIVACY
+The extension collects no data. It only stores its two settings in your browser, and only runs on desmos.com/calculator.
+
+Free and open source (MIT): https://github.com/proceptual-designs/desmos-arrows
+
+An independent project, not affiliated with or endorsed by Desmos Studio. Desmos is a trademark of Desmos Studio PBC.
+```
+
+**Homepage / support:** https://github.com/proceptual-designs/desmos-arrows
+(issues: https://github.com/proceptual-designs/desmos-arrows/issues)
+
+**Images:**
+
+| File | Size | Use |
+| --- | --- | --- |
+| `screenshot-1-graph.png` | 1280×800 | Both stores. Caption: Arrows where curves leave the screen, and open or closed dots where they end. |
+| `screenshot-2-menu.png` | 1280×800 | Both stores. Caption: Turn arrows and dots on per curve, in its style menu. |
+| `screenshot-3-popup.png` | 1280×800 | Both stores. Caption: Two settings in the toolbar popup. |
+| `promo-small-440x280.png` | 440×280 | Chrome only: small promo tile. |
+| `../extension/icons/icon128.png` | 128×128 | Chrome: store icon. |
+
+## Chrome Web Store (developer dashboard)
+
+**Store listing**
+
+- Category: Education
+- Language: English
+
+**Privacy practices**
+
+- Single purpose: Adds arrowheads and open or closed end dots to curves in the Desmos graphing calculator.
+- Permission justification, `storage`: Keeps the extension's two settings (whether to hide its folder, and the redraw delay) in browser storage.
+- Host permission justification (the content scripts run on `https://www.desmos.com/calculator*`): The extension draws arrows and dots inside the Desmos calculator page, so it must run on that page. It runs on no other site.
+- Remote code: No, I am not using remote code.
+- Data usage: tick none of the data types. Tick all three certifications (no selling or transfer of user data, no use unrelated to the item's purpose, no use for creditworthiness or lending).
+- Privacy policy URL: not needed, as no user data is collected. If the form insists:
+  https://github.com/proceptual-designs/desmos-arrows#privacy
+
+**Distribution:** Public, all regions. Free.
+
+## addons.mozilla.org (Developer Hub)
+
+- Distribution: On this site (listed).
+- Add-on URL: `arrows-end-dots-for-desmos`
+- Summary (250 characters at most): use the shared summary.
+- Description: use the shared description.
+- Categories (Firefox): Other.
+- Support website: https://github.com/proceptual-designs/desmos-arrows/issues
+- Licence: MIT License.
+- Privacy policy: none (no data collected; declared in the manifest as `data_collection_permissions: none`).
+- Source code: not needed. The extension has no build step and no minified or generated code; the zip is the source.
+
+**Notes to reviewer:**
+
+```
+No build step: the uploaded files are the source (also at https://github.com/proceptual-designs/desmos-arrows).
+To try it: open https://www.desmos.com/calculator, type y=1/x, open the curve's style menu (long-press the coloured icon next to the expression) and choose "Ends" under the line style. Arrowheads appear where the graph leaves the screen. Turn on the end-dot button and try y=\sqrt{x}\{x<4\} for a closed dot at (0,0) and an open dot at (4,2).
+content.js runs in the page's main world ("world": "MAIN") because it needs the page's Desmos calculator object (window.Calc); bridge.js runs in the isolated world and passes the two settings from storage.sync to the page as data attributes.
+```

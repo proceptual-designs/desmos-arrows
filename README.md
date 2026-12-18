@@ -1,10 +1,13 @@
-# Desmos Arrows & End Dots
+# Arrows & End Dots for Desmos
 
 A browser extension for Chrome and Firefox that adds, per curve, in the
 [Desmos graphing calculator](https://www.desmos.com/calculator):
 
 - **arrowheads** where a graph leaves the screen, and
 - **open or closed dots** where a graph ends (closed if the end point is included, open if not).
+
+An independent project, not affiliated with or endorsed by Desmos Studio. Desmos is a trademark
+of Desmos Studio PBC.
 
 ## Install
 

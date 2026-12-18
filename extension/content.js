@@ -1,4 +1,4 @@
-// Desmos Arrows & End Dots (browser extension content script, runs in the page context)
+// Arrows & End Dots for Desmos (browser extension content script, runs in the page context)
 
 /* global Calc */
 
@@ -61,7 +61,7 @@
   const FOLDER = P + 'folder';
   const NOTE = P + 'note';
   const NOTE_TEXT =
-    'Arrows & end dots: made by the Desmos Arrows & End Dots browser extension. ' +
+    'Arrows & end dots: made by the Arrows & End Dots for Desmos browser extension. ' +
     'Turn them on per curve in its style menu, under the line style: arrows None / Ends / All, and end dots on or off. ' +
     'Everything in this folder is generated and is redrawn whenever you pan, zoom or edit, but only while the add-on is running. ' +
     'Without it, the arrows and dots stay exactly as last drawn, so a shared graph still shows them. ' +

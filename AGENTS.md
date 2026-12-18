@@ -19,6 +19,7 @@ extension/            everything that ships; this folder is the extension and th
   popup.html/.js      toolbar popup: "Hide the add-on's folder" and "Redraw delay"
   icons/              16, 32, 48, 128 px
 tests/browser-test.mjs  end-to-end test in real Chrome and Firefox (Puppeteer)
+store/                store listing text and form answers (listing.md), images, and the script that makes them
 package.json          dev tooling only: web-ext and puppeteer-core; the extension has no build step
 dist/                 build output (git-ignored)
 ```
@@ -156,7 +157,7 @@ The public API parts used are `Calc.getState/setState`, `setExpression(s)`, `get
 ```
 npm install        # once
 npm run lint       # Mozilla's add-on linter (web-ext lint) on extension/
-npm run build      # lint, then dist/desmos_arrows_end_dots-<version>.zip
+npm run build      # lint, then dist/arrows_end_dots_for_desmos-<version>.zip
 ```
 
 The `webExt` key in `package.json` points `web-ext` at `extension/` and `dist/`. The zip contains
@@ -204,7 +205,8 @@ For a quick manual check in the page console: `desmosArrows.set('<expression id>
 1. Bump `version` in `extension/manifest.json`. Both stores reject a version they have already
    received. Keep `package.json`'s version in step.
 2. `npm test`, then `npm run build`.
-3. Upload `dist/desmos_arrows_end_dots-<version>.zip` to the Chrome Web Store and to
-   addons.mozilla.org. AMO may ask for source code; the extension has no build step, so the zip
-   is the source.
+3. If the UI changed, remake the store images with `npm run store-assets` (Chrome, logged out).
+   Upload `dist/arrows_end_dots_for_desmos-<version>.zip` to the Chrome Web Store and to
+   addons.mozilla.org, with the text and form answers in `store/listing.md`. AMO may ask for
+   source code; the extension has no build step, so the zip is the source.
 4. Commit and tag the release (`v<version>`).
