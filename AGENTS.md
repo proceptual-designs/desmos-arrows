@@ -98,6 +98,14 @@ skipped.
   - Holes can't be seen in the samples, so the curve is also evaluated at "nice" numbers in view
     (`niceNumbers`: fractions with small denominators, decimals on the view's own scale, square
     roots and fractions of π; about `nicePts` of them), and at the numbers in its conditions.
+  - And where a denominator is zero. `denominators` finds each `\frac{…}{…}` whose denominator
+    contains the variable; the slot gets a helper for each (`hd`), so Desmos evaluates them at
+    the same points as the curve. A sign change in the coarse sample is narrowed down
+    (`rootPts` a round, stopping if the values grow: that is the denominator's own asymptote),
+    then the 129 doubles around the secant estimate are tried for one where Desmos gets exactly
+    0. That finds holes at e, ln 2 or 0.73 at any zoom. If no double gives 0, the estimate is
+    used and marked inexact: Desmos draws straight through it, but it still gets an open dot.
+    At most `maxRoots` per curve.
   - Each such point c is evaluated at c ± δ, 10δ and 100δ. A one-sided limit is settled if the
     values agree to within 1.5 px and the differences shrink towards c. If both limits are
     settled and agree, an undefined c is a hole (open dot) and a c off the limit is a single point
@@ -105,9 +113,11 @@ skipped.
     the side c belongs to and an open dot on the other, and the branch is split for "Ends".
     Unsettled limits (asymptotes, log singularities, oscillation such as sin(1/x)) give no dots.
   - If this sampling times out, only the jump and hole dots are lost.
-  - Not covered: parametric and polar curves, and holes at numbers that aren't "nice" at the
-    current zoom (0.73 is found once the view is narrow enough for hundredths).
-  - Cost: about 7 × `nicePts` extra evaluations per redraw for each curve with dots on.
+  - Not covered: parametric and polar curves, and holes that are neither at a "nice" number nor
+    at a sign change of a `\frac` denominator (a squared denominator such as (x − e)², a
+    denominator inside a function defined elsewhere, or cot, csc and sec).
+  - Cost: about 7 × `nicePts` extra evaluations per redraw for each curve with dots on, the
+    denominators at every sample, and three more round trips when a denominator has a zero.
 
 All tuning constants are in `CFG` at the top of `content.js`, and are exposed in the console as
 `desmosArrows.CFG`.
@@ -198,11 +208,11 @@ see above; the options the Export Image dialog passes are not documented).
 
 ## Later
 
-- **Better hole detection.** Holes are only found at "nice" numbers at the current zoom (simple
-  fractions, decimals on the view's scale, square roots, fractions of π), so a hole at x = 0.73 is
-  missed on a wide view, and one at e or ln 2 at any zoom. Ideas: look for removable
-  singularities in the expression itself (a factor that cancels), or check points where
-  neighbouring samples disagree about the slope.
+- **More hole detection.** Holes are found at "nice" numbers and where a `\frac` denominator
+  changes sign. Still missed: denominators that touch zero without changing sign ((x − e)²; could
+  narrow down to small local minima of |denominator|), denominators inside functions defined in
+  other expressions (could read those definitions from `Calc.getState()`), and cot, csc, sec and
+  negative powers.
 - Jumps and holes on parametric and polar curves.
 
 ## Rules for changes
@@ -244,7 +254,7 @@ node tests/browser-test.mjs chrome     # one browser
 The test starts the installed Chrome and Firefox headless, each with a new temporary profile, and
 loads the extension. In Chrome it uses Puppeteer's `enableExtensions`; in Firefox,
 `browser.installExtension`. It then opens desmos.com/calculator (so it needs a network connection)
-and checks 24 things in each browser:
+and checks 25 things in each browser:
 
 - the extension runs and its settings arrive
 - arrowheads for `y = 1/x` with Ends
@@ -253,6 +263,7 @@ and checks 24 things in each browser:
 - ends at -4/3 and 2π get the right dots (closed for `≤`, open for `<`)
 - dots at the jumps of `floor(x)` and at the hole of `(x²−1)/(x−1)`
 - an open dot at the hole of the bare expression `tan(x)/x`, gone when "Mark jumps and holes" is off
+- open dots at holes where a denominator is zero, at e and ln 2
 - new expressions get the same automatic colours with the add-on on as without
 - a square wave gets no arrows at its jumps, and an end at `x ≤ 7π/6` gets a closed dot
 - arrow tips exactly on the screen edge

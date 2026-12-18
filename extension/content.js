@@ -34,6 +34,8 @@
     bisectLevels: 4,
     jumpPx: 3,            // a sample-to-sample step this big (and far bigger than its neighbours) may be a jump
     maxJumps: 150,        // more suspected jumps than this in view: none are marked
+    maxRoots: 60,         // denominator zeros followed up per curve (more: none, nice numbers only)
+    rootPts: 400,         // samples per round when narrowing down a denominator's zero
     nicePts: 250,         // "nice" numbers checked per curve for holes and single points
     zoomPts: 40,          // samples per level when testing an off-screen excursion for an asymptote
     zoomLevels: 3,
@@ -155,8 +157,8 @@
   const slots = new Map();
   let generation = 0, nonce = 0;
 
-  function slotFor(id, curve) {
-    const key = `${generation}|${curve.kind}|${curve.ex}`;
+  function slotFor(id, curve, dens) {
+    const key = `${generation}|${curve.kind}|${curve.ex}|${dens.join('|')}`;
     let s = slots.get(id);
     if (s && s.key === key) return s;
     if (s) dropSlot(id);
@@ -166,6 +168,8 @@
       key, xId: n.x, v: n.v, fails: 0, dead: false,
       hx: hl.x ? Calc.HelperExpression({ latex: hl.x }) : null,
       hy: hl.y ? Calc.HelperExpression({ latex: hl.y }) : null,
+      // each denominator, evaluated at the same points as the curve (for finding holes)
+      hd: dens.map((d) => Calc.HelperExpression({ latex: helperLatex(curve.kind, d, n.v)[curve.kind === 'fx' ? 'y' : 'x'] })),
     };
     slots.set(id, s);
     return s;
@@ -175,8 +179,11 @@
     if (!s) return;
     if (s.hx) s.hx.unobserveAll();
     if (s.hy) s.hy.unobserveAll();
+    dropDens(s);
     slots.delete(id);
   }
+
+  function dropDens(s) { s.hd.forEach((h) => h.unobserveAll()); s.hd = []; }
 
   function sampleRaw(slot, sLatex, n) {
     const tag = ++nonce;
@@ -188,7 +195,7 @@
       const t = setTimeout(() => fin(ok() ? h.listValue.slice(0, n) : undefined), CFG.timeoutMs);
       h.observe('listValue', () => { if (ok()) fin(h.listValue.slice(0, n)); });
     });
-    const p = Promise.all([wait(slot.hx), wait(slot.hy)]);
+    const p = Promise.all([wait(slot.hx), wait(slot.hy), ...slot.hd.map(wait)]);
     quiet(() => Calc.setExpression({
       id: slot.xId,
       latex: `${slot.v}=\\operatorname{join}\\left(\\left[${tag}\\right],${sLatex}\\right)`,
@@ -196,20 +203,21 @@
     return p;
   }
 
+  // the curve at the points s, and its denominators there (d, one array each, or null)
   async function sample(slot, s, coarse) {
-    let X = [], Y = [];
-    if (coarse) {
-      const [hx, hy] = await sampleRaw(slot, `${num(coarse.a)}+${num(coarse.d)}\\cdot\\left[0...${coarse.N}\\right]`, s.length);
-      if (hx === undefined || hy === undefined) return null;
-      return { s, x: hx || s, y: hy || s };
-    }
-    for (let o = 0; o < s.length; o += CFG.chunk) {
-      const part = s.slice(o, o + CFG.chunk);
-      const [hx, hy] = await sampleRaw(slot, list(part.map(num)), part.length);
+    const reqs = [];
+    if (coarse) reqs.push([`${num(coarse.a)}+${num(coarse.d)}\\cdot\\left[0...${coarse.N}\\right]`, s]);
+    else for (let o = 0; o < s.length; o += CFG.chunk) { const part = s.slice(o, o + CFG.chunk); reqs.push([list(part.map(num)), part]); }
+    let X = [], Y = [], D = slot.hd.map(() => []);
+    for (const [latex, part] of reqs) {
+      const [hx, hy, ...hd] = await sampleRaw(slot, latex, part.length);
       if (hx === undefined || hy === undefined) return null;
       X = X.concat(hx || part); Y = Y.concat(hy || part);
+      // a denominator Desmos can't evaluate this way: stop asking for it
+      if (hd.some((v) => !v)) { dropDens(slot); D = null; }
+      if (D && D.length === hd.length) hd.forEach((v, k) => { D[k] = D[k].concat(v); });
     }
-    return { s, x: X, y: Y };
+    return { s, x: X, y: Y, d: D && D.length ? D : null };
   }
 
   async function runJobs(slot, jobs) {
@@ -221,7 +229,7 @@
       let o = 0;
       act.forEach((j, k) => {
         const n = reqs[k].length;
-        j.consume(reqs[k], res.x.slice(o, o + n), res.y.slice(o, o + n));
+        j.consume(reqs[k], res.x.slice(o, o + n), res.y.slice(o, o + n), res.d && res.d.map((D) => D.slice(o, o + n)));
         o += n;
       });
       act = act.filter((j) => !j.done);
@@ -354,6 +362,33 @@
     return out;
   }
 
+  // the denominators of \\frac{…}{…} in a curve's LaTeX that contain its variable: where one is
+  // zero, the curve may have a hole
+  function group(str, i) {   // the {…} group starting at str[i]: [content, index after it]
+    if (str[i] !== '{') return null;
+    for (let j = i, depth = 0; j < str.length; j++) {
+      if (str[j] === '{') depth++;
+      else if (str[j] === '}' && --depth === 0) return [str.slice(i + 1, j), j + 1];
+    }
+    return null;
+  }
+  function denominators(latex, v) {
+    const out = new Set(), has = new RegExp(`(^|[^A-Za-z\\\\])${v}([^A-Za-z]|$)`);
+    for (let i = latex.indexOf('\\frac'); i >= 0; i = latex.indexOf('\\frac', i + 5)) {
+      const top = group(latex, i + 5), bottom = top && group(latex, top[1]);
+      if (bottom && has.test(bottom[0])) out.add(bottom[0]);
+    }
+    return [...out].slice(0, 4);
+  }
+  // the 2m + 1 doubles nearest c (c itself and m either side)
+  const F64 = new Float64Array(1), I64 = new BigInt64Array(F64.buffer);
+  function doublesAround(c, m) {
+    F64[0] = c;
+    const bits = I64[0], out = [];
+    for (let k = -m; k <= m; k++) { I64[0] = bits + BigInt(k); if (isFinite(F64[0])) out.push(F64[0]); }
+    return out;
+  }
+
   // ---------- one curve ----------
   async function computeCurve(en, V) {
     const empty = { en, arrows: [], closed: [], open: [] };
@@ -361,7 +396,9 @@
     const curve = parseCurve(e);
     if (!curve || e.hidden) return empty;
     const lw = parseFloat(e.lineWidth) || CFG.defaultLW;
-    const slot = slotFor(en.id, curve);
+    const fxy0 = curve.kind === 'fx' || curve.kind === 'fy';
+    const dens = st.dots && markJumps() && fxy0 ? denominators(e.latex, curve.kind === 'fx' ? 'x' : 'y') : [];
+    const slot = slotFor(en.id, curve, dens);
     const bounds = st.dots ? await boundsOf(e.latex) : [];
 
     let a, b, N;
@@ -550,8 +587,52 @@
         return job;
       });
       // a timeout here costs only the jump and hole dots, not the curve's arrows and end dots
-      const ok = !bjobs.length || (await runJobs(slot, bjobs));
+      let ok = !bjobs.length || (await runJobs(slot, bjobs));
       if (ok) for (const c of [...niceNumbers(a, b, CFG.nicePts), ...bounds, ...holes]) if (c >= a && c <= b) cs.add(c);
+
+      // where a denominator is zero: Desmos evaluates each denominator alongside the curve; a sign
+      // change is narrowed down, then the doubles around it are tried, to find the number where
+      // Desmos gets exactly 0 (e, ln 2, 0.73…). If there is none, the closest estimate is used
+      // and marked inexact: Desmos draws straight through it, but the curve is undefined there.
+      const inexact = new Set();
+      if (ok && C.d) {
+        const rjobs = [];
+        C.d.forEach((D, k) => {
+          for (let i = 0; i < N; i++) {
+            if (D[i] === 0) cs.add(C.s[i]);
+            else if (isFinite(D[i]) && isFinite(D[i + 1]) && D[i] * D[i + 1] < 0)
+              rjobs.push(rootJob(k, C.s[i], C.s[i + 1], Math.max(Math.abs(D[i]), Math.abs(D[i + 1]))));
+          }
+        });
+        if (rjobs.length <= CFG.maxRoots) ok = await runJobs(slot, rjobs);
+      }
+      function rootJob(k, lo, hi, scale) {
+        let round = 0, stage = 'narrow', est = 0, tries = [];
+        return {
+          done: false,
+          request: () => (stage === 'narrow' ? linspace(lo, hi, CFG.rootPts) : tries),
+          consume(s, x, y, d) {
+            const D = d && d[k];
+            if (!D) { this.done = true; return; }
+            const z = s.findIndex((_, q) => D[q] === 0);
+            if (z >= 0) { cs.add(s[z]); this.done = true; return; }
+            if (stage === 'exact') { cs.add(est); inexact.add(est); this.done = true; return; }
+            let j = -1;
+            for (let q = 0; q + 1 < s.length; q++) if (isFinite(D[q]) && isFinite(D[q + 1]) && D[q] * D[q + 1] < 0) { j = q; break; }
+            if (j < 0) { this.done = true; return; }
+            lo = s[j]; hi = s[j + 1];
+            const dl = D[j], dh = D[j + 1];
+            // through infinity (the denominator's own asymptote), not through zero
+            if (Math.min(Math.abs(dl), Math.abs(dh)) > scale) { this.done = true; return; }
+            if (++round < 4 && hi - lo > 1e-7 * Math.max(Math.abs(lo), Math.abs(hi), (b - a) * 1e-6)) return;
+            if (Math.max(Math.abs(dl), Math.abs(dh)) > 1e-3 * scale) { this.done = true; return; }
+            est = lo + ((hi - lo) * dl) / (dl - dh);   // secant
+            tries = doublesAround(est, 64);
+            if (Math.abs(est) < (b - a) * 1e-9) tries.push(0);
+            stage = 'exact';
+          },
+        };
+      }
 
       // look at each point and either side of it, at three distances: a one-sided limit is
       // settled if the values agree to within 1.5 px and the differences shrink towards c
@@ -569,7 +650,7 @@
             if (![l3, l2, l1, r1, r2, r3].every(isFinite) || !settled(l3, l2, l1) || !settled(r3, r2, r1)) return;
             if (near(l1, r1)) {   // the curve runs through c
               const L = (l1 + r1) / 2;
-              if (!isFinite(y0)) open.push(P(c, L));
+              if (!isFinite(y0) || inexact.has(c)) open.push(P(c, L));
               else if (!near(y0, L)) { open.push(P(c, L)); closed.push(P(c, y0)); }
               return;
             }

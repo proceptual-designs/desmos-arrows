@@ -128,6 +128,24 @@ try {
   check('bare expression tan(x)/x gets an open dot at (0, 1)', bare.on === '0,1', bare.on);
   check('"Mark jumps and holes" off removes it', bare.off === '', bare.off);
 
+  // holes where a denominator is zero, at numbers that aren't "nice": e and ln 2
+  const dh = await page.evaluate(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const lat = (id) => (Calc.getState().expressions.list.find((e) => e.id === id) || {}).latex || '';
+    const pts = (s) => [...s.matchAll(/\\left\((-?[\d.]+),(-?[\d.]+)\\right\)/g)].map((m) => `${+(+m[1]).toFixed(4)},${+(+m[2]).toFixed(4)}`).join(' ');
+    Calc.setMathBounds({ left: -10, right: 10, bottom: -5, top: 8 });
+    Calc.setExpression({ id: 'h1', latex: 'y=\\frac{x^{2}-e^{2}}{x-e}' });
+    Calc.setExpression({ id: 'h2', latex: 'y=\\frac{\\sin\\left(x-\\ln2\\right)}{x-\\ln2}' });
+    await sleep(500);
+    desmosArrows.set('h1', { dots: true });
+    desmosArrows.set('h2', { dots: true });
+    await sleep(4000);
+    const r = { e: pts(lat('arw_o_h1')), l: pts(lat('arw_o_h2')) };
+    Calc.removeExpression({ id: 'h1' }); Calc.removeExpression({ id: 'h2' });
+    return r;
+  });
+  check('holes at zeros of a denominator: (e, 2e) and (ln 2, 1)', dh.e === '2.7183,5.4366' && dh.l === '0.6931,1', `${dh.e} / ${dh.l}`);
+
   // a square wave with Ends: Desmos draws no line across its jumps, so they get no arrows; only
   // the left end, where y = 0 leaves the screen, gets one. And an end at 7π/6 is tested at
   // exactly Desmos's value of 7π/6, so "x ≤ 7π/6" gets a closed dot.
