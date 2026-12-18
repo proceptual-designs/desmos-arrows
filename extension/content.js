@@ -33,7 +33,7 @@
     bisectPts: 40,        // samples per level when bisecting towards a domain end
     bisectLevels: 4,
     jumpPx: 3,            // a sample-to-sample step this big (and far bigger than its neighbours) may be a jump
-    maxJumps: 40,         // suspected jumps followed up per curve
+    maxJumps: 150,        // more suspected jumps than this in view: none are marked
     nicePts: 250,         // "nice" numbers checked per curve for holes and single points
     zoomPts: 40,          // samples per level when testing an off-screen excursion for an asymptote
     zoomLevels: 3,
@@ -74,19 +74,16 @@
   // ---------- small helpers ----------
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const isOurs = (e) => String(e.id).startsWith(P);
-  const fmt = (n) => {
-    if (!isFinite(n)) return '0';
-    let s = n.toFixed(12);
-    if (s.includes('.')) s = s.replace(/0+$/, '').replace(/\.$/, '');
-    return s === '-0' ? '0' : s;
-  };
-  // full precision, for values Desmos must evaluate at exactly (a domain end such as -4/3 or 2π
-  // must stay inside "x <= -4/3"); fmt's 12 decimals would move it just outside
+  // Numbers as LaTeX. num is exact, for values Desmos must evaluate at exactly (a domain end such
+  // as -4/3 or 2π must stay inside "x <= -4/3"); fmt keeps 15 significant digits, for drawing.
+  // Very large and very small numbers become m·10^k: Desmos would read "1e+30" as 1·e + 30.
   const num = (n) => {
     if (!isFinite(n)) return '0';
     const s = String(n);
-    return /e/i.test(s) ? n.toFixed(20).replace(/0+$/, '').replace(/\.$/, '') : s;
+    const m = /^(-?[\d.]+)e([+-]\d+)$/.exec(s);
+    return m ? `${m[1]}\\cdot10^{${+m[2]}}` : s;
   };
+  const fmt = (n) => (isFinite(n) ? num(+n.toPrecision(15)) : '0');
   const pt = (p) => `\\left(${fmt(p[0])},${fmt(p[1])}\\right)`;
   const list = (a) => `\\left[${a.join(',')}\\right]`;
   const linspace = (a, b, k) => Array.from({ length: k + 1 }, (_, j) => a + ((b - a) * j) / k);
@@ -166,7 +163,7 @@
     const n = idsFor(id);
     const hl = helperLatex(curve.kind, curve.ex, n.v);
     s = {
-      key, xId: n.x, v: n.v,
+      key, xId: n.x, v: n.v, fails: 0, dead: false,
       hx: hl.x ? Calc.HelperExpression({ latex: hl.x }) : null,
       hy: hl.y ? Calc.HelperExpression({ latex: hl.y }) : null,
     };
@@ -202,7 +199,7 @@
   async function sample(slot, s, coarse) {
     let X = [], Y = [];
     if (coarse) {
-      const [hx, hy] = await sampleRaw(slot, `${fmt(coarse.a)}+${fmt(coarse.d)}\\cdot\\left[0...${coarse.N}\\right]`, s.length);
+      const [hx, hy] = await sampleRaw(slot, `${num(coarse.a)}+${num(coarse.d)}\\cdot\\left[0...${coarse.N}\\right]`, s.length);
       if (hx === undefined || hy === undefined) return null;
       return { s, x: hx || s, y: hy || s };
     }
@@ -218,7 +215,7 @@
   async function runJobs(slot, jobs) {
     let act = jobs.filter((j) => !j.done);
     while (act.length) {
-      const reqs = act.map((j) => j.request().map((v) => +num(v)));
+      const reqs = act.map((j) => j.request());
       const res = await sample(slot, reqs.flat());
       if (!res) return false;
       let o = 0;
@@ -267,9 +264,46 @@
     if (hi < 0) { const r = simplest(-hi, -lo, 0); return r && [-r[0], r[1]]; }
     return simplest(lo, hi, 0);
   }
-  function candidates(a, b) {
+  // The numbers in a curve's restrictions and piecewise conditions ({0 <= x <= 7π/6}, {x < 1.37: …}),
+  // evaluated by Desmos itself: an end or jump at one of them is tested at exactly that value.
+  // Computing 7π/6 here can land one unit in the last place away from Desmos's value, on the
+  // wrong side of the end.
+  function splitTop(str, re) {   // split at matches of re that are outside brackets
+    const out = [];
+    let depth = 0, from = 0;
+    for (let i = 0; i < str.length; i++) {
+      const rest = str.slice(i);
+      if (rest.startsWith('\\left')) { depth++; i += 4; continue; }
+      if (rest.startsWith('\\right')) { depth--; i += 5; continue; }
+      const ch = str[i];
+      if (ch === '{') depth++;
+      else if (ch === '}') depth--;
+      else if (depth === 0) {
+        const m = re.exec(rest);
+        if (m && m.index === 0) { out.push(str.slice(from, i)); from = i + m[0].length; i = from - 1; }
+      }
+    }
+    out.push(str.slice(from));
+    return out;
+  }
+  const CMP = /^(?:\\le(?:q)?(?![A-Za-z])|\\ge(?:q)?(?![A-Za-z])|\\lt(?![A-Za-z])|\\gt(?![A-Za-z])|<|>|=)/;
+  async function boundsOf(latex) {
+    const ops = new Set();
+    for (const m of latex.matchAll(/\\left\\\{([\s\S]*?)\\right\\\}/g)) {
+      for (const part of splitTop(m[1], /^[,:]/)) {
+        const sides = splitTop(part, CMP);
+        if (sides.length > 1) sides.forEach((t) => { t = t.trim(); if (t && !/(^|[^A-Za-z\\])[xy]([^A-Za-z]|$)/.test(t)) ops.add(t); });
+      }
+    }
+    const vals = await Promise.all([...ops].map(evalNum));
+    return vals.filter(isFinite);
+  }
+
+  function candidates(a, b, bounds) {
     const w = Math.max(Math.abs(b - a), 1e-12 * Math.max(1, Math.abs(a)));
     const lo = Math.min(a, b) - w, hi = Math.max(a, b) + w;
+    const exact = (bounds || []).filter((v) => v >= lo && v <= hi);
+    if (exact.length) return exact;
     const out = [];
     const r = simplestIn(lo, hi);
     if (r && r[1] <= 1000) out.push(r[0] / r[1]);
@@ -299,6 +333,19 @@
       const per = Math.pow(10, Math.ceil(Math.log10(w / max)));   // step 10, 100, ...
       for (let n = Math.ceil(a / per); n <= Math.floor(b / per); n++) out.push(n * per);
     }
+    // decimals on the view's own scale (0.73 when zoomed in on it); n / 10^k, not n * 10^-k,
+    // so 0.73 is the same number Desmos reads from "0.73"
+    const k = Math.ceil(Math.log10((3 * w) / max));
+    if (k < 0) {
+      const inv = Math.pow(10, -k);
+      for (let n = Math.ceil(a * inv); n <= Math.floor(b * inv); n++) out.push(n / inv);
+    }
+    for (let n = 2; n <= 200; n++) {   // square roots
+      const r = Math.sqrt(n);
+      if (r % 1 === 0) continue;
+      if (r >= a && r <= b) out.push(r);
+      if (-r >= a && -r <= b) out.push(-r);
+    }
     for (const d of [1, 2, 3, 4, 6, 12]) {
       if ((w * d) / Math.PI > max / 3) break;
       for (let n = Math.ceil((a * d) / Math.PI); n <= Math.floor((b * d) / Math.PI); n++)
@@ -315,16 +362,26 @@
     if (!curve || e.hidden) return empty;
     const lw = parseFloat(e.lineWidth) || CFG.defaultLW;
     const slot = slotFor(en.id, curve);
+    const bounds = st.dots ? await boundsOf(e.latex) : [];
 
     let a, b, N;
     if (curve.kind === 'fx') { a = V.L; b = V.R; N = CFG.coarseScreen; }
     else if (curve.kind === 'fy') { a = V.B; b = V.T; N = CFG.coarseScreen; }
     else { [a, b] = await domainOf(curve); N = CFG.coarseDomain; }
     if (!(b > a)) return empty;
-    const fa = +fmt(a), fd = +fmt((b - a) / N);
+    const fa = a, fd = (b - a) / N;   // sent exactly (num), so these are the points Desmos uses
     const s0 = Array.from({ length: N + 1 }, (_, i) => fa + i * fd);
+    if (slot.dead) return empty;
     const C = await sample(slot, s0, { a: fa, d: fd, N });
-    if (!C) return empty;
+    if (!C) {
+      // no answer at all (a list-valued curve such as x + [1,2,3], which the helper can't
+      // evaluate): after two tries, stop asking until the expression changes, so the other
+      // curves are not held up by the timeout on every redraw
+      const h = slot.hx || slot.hy;
+      if (h && h.listValue === undefined && ++slot.fails >= 2) slot.dead = true;
+      return empty;
+    }
+    slot.fails = 0;
 
     // exits are found against a box 0.5 px inside the screen (so a y = f(x) curve sampled from
     // edge to edge still leaves it at both sides); arrow tips then go exactly on the screen edge,
@@ -344,27 +401,47 @@
 
     const jobs = [];
     const nCross = [];
+    // a single undefined sample between defined ones (a sample that lands exactly on a hole) is
+    // not a domain end: it is left to the hole check below
+    const fxy = curve.kind === 'fx' || curve.kind === 'fy';
+    const lone = (k) => fxy && k > 0 && k < N && !fin(k) && fin(k - 1) && fin(k + 1);
+    const holes = [];
     for (let i = 0; i < N; i++) {
       const f0 = fin(i), f1 = fin(i + 1);
       if (f0 && f1) { if (ins(C.x[i], C.y[i]) !== ins(C.x[i + 1], C.y[i + 1])) nCross.push(i); }
+      else if (lone(i + 1)) { breaks.push(i + 1); holes.push(C.s[i + 1]); }
+      else if (lone(i)) continue;
       else if (f0 !== f1) jobs.push(endJob(i));
       else breaks.push(i + 0.5);
     }
     const k = Math.max(2, Math.min(CFG.fine, Math.floor(CFG.maxFine / Math.max(1, nCross.length)) - 1));
     for (const i of nCross) jobs.push(crossJob(i, k));
 
+    // is the step from sample j to j+1 a jump: big, and far bigger than the steps either side?
+    function fineJump(x, y, j) {
+      if (curve.kind !== 'fx' && curve.kind !== 'fy') return false;
+      const v = (q) => (finite(x[q], y[q]) ? (curve.kind === 'fx' ? y[q] * V.sy : x[q] * V.sx) : NaN);
+      const gap = (q) => Math.abs(v(q + 1) - v(q));
+      const d = gap(j);
+      const side = [j - 1, j + 1].filter((q) => q >= 0 && q + 1 < x.length).map(gap).filter(isFinite);
+      return side.length > 0 && d > CFG.jumpPx && d > 8 * Math.max(...side);
+    }
+
     function crossJob(i, kk) {
       return {
         done: false,
         request: () => linspace(C.s[i], C.s[i + 1], kk),
         consume(s, x, y) {
-          let seg = [C.x[i], C.y[i], C.x[i + 1], C.y[i + 1]], key = i + 0.5;
+          let seg = [C.x[i], C.y[i], C.x[i + 1], C.y[i + 1]], key = i + 0.5, at = -1;
           for (let j = 0; j < kk; j++) {
             if (finite(x[j], y[j]) && finite(x[j + 1], y[j + 1]) && ins(x[j], y[j]) !== ins(x[j + 1], y[j + 1])) {
-              seg = [x[j], y[j], x[j + 1], y[j + 1]]; key = frac(i, (s[j] + s[j + 1]) / 2); break;
+              seg = [x[j], y[j], x[j + 1], y[j + 1]]; key = frac(i, (s[j] + s[j + 1]) / 2); at = j; break;
             }
           }
-          addCross(key, seg);
+          // a y = f(x) or x = g(y) curve that jumps off the screen doesn't cross the edge: Desmos
+          // draws no line across the jump, so there is nothing to put an arrow on
+          if (at >= 0 && fineJump(x, y, at)) breaks.push(key);
+          else addCross(key, seg);
           this.done = true;
         },
       };
@@ -376,14 +453,30 @@
       let sa = C.s[left ? i : i + 1], sb = C.s[left ? i + 1 : i];
       let pa = left ? [C.x[i], C.y[i]] : [C.x[i + 1], C.y[i + 1]];
       let level = 0, stage = 'bisect', cands = [];
+      // for the open dot: the curve 100δ, 10δ and δ before the end, on its defined side
+      const probes = () => {
+        const c = cands[0], d = Math.max(Math.abs(c) * 1e-12, (b - a) * 1e-9) * (left ? -1 : 1);
+        return [c + 100 * d, c + 10 * d, c + d];
+      };
       const job = {
         done: false,
-        request: () => (stage === 'bisect' ? linspace(sa, sb, CFG.bisectPts) : cands),
+        request: () => (stage === 'bisect' ? linspace(sa, sb, CFG.bisectPts) : [...cands, ...probes()]),
         consume(s, x, y) {
           if (stage === 'cand') {
+            const n = cands.length;
             const j = cands.findIndex((_, jj) => finite(x[jj], y[jj]));
             if (j >= 0) closed.push([x[j], y[j]]);
-            else open.push(curve.kind === 'fx' ? [cands[0], pa[1]] : curve.kind === 'fy' ? [pa[0], cands[0]] : pa);
+            else {
+              // an open dot only where the curve settles towards a limit (not in an oscillation
+              // such as sin(1/x)), and at that limit
+              const q = [n, n + 1, n + 2].map((k) => [x[k], y[k]]);
+              const gap = (u, v) => Math.hypot((u[0] - v[0]) * V.sx, (u[1] - v[1]) * V.sy);
+              if (q.every((u) => finite(u[0], u[1])) && gap(q[2], q[1]) < 1.5 &&
+                  (gap(q[2], q[1]) === 0 || gap(q[1], q[0]) > 3 * gap(q[2], q[1]))) {
+                const L = q[2];
+                open.push(curve.kind === 'fx' ? [cands[0], L[1]] : curve.kind === 'fy' ? [L[0], cands[0]] : L);
+              }
+            }
             job.done = true;
             return;
           }
@@ -402,7 +495,7 @@
           if (!visible || level >= CFG.bisectLevels) {
             breaks.push(frac(i, (sa + sb) / 2));
             if (!visible || !st.dots) { job.done = true; return; }
-            cands = candidates(sa, sb);
+            cands = candidates(sa, sb, bounds);
             if (!cands.length) { closed.push(pa); job.done = true; return; }
             stage = 'cand';
           }
@@ -427,11 +520,13 @@
       // does not shrink it is a jump
       const step = (i) => (fin(i) && fin(i + 1) ? Math.abs(val(C.x[i + 1], C.y[i + 1]) - val(C.x[i], C.y[i])) * pxv : 0);
       const sus = [];
-      for (let i = 0; i < N && sus.length < CFG.maxJumps; i++) {
+      for (let i = 0; i < N; i++) {
         const d = step(i);
         if (d > CFG.jumpPx && d > 4 * Math.max(i > 0 ? step(i - 1) : 0, i + 1 < N ? step(i + 1) : 0)) sus.push(i);
       }
-      const bjobs = sus.map((i) => {
+      // too many jumps to follow up: mark none rather than only some (holes are still marked)
+      const tooMany = sus.length > CFG.maxJumps;
+      const bjobs = (tooMany ? [] : sus).map((i) => {
         let lo = C.s[i], hi = C.s[i + 1], lvl = 0;
         const job = {
           done: false,
@@ -446,7 +541,7 @@
             if (best < 0 || bd < CFG.jumpPx) { job.done = true; return; }   // smooth after all
             lo = s[best]; hi = s[best + 1];
             if (++lvl >= CFG.bisectLevels) {
-              const cands = candidates(lo, hi);
+              const cands = candidates(lo, hi, bounds);
               cs.add(cands.length ? cands[0] : (lo + hi) / 2);
               job.done = true;
             }
@@ -454,20 +549,24 @@
         };
         return job;
       });
-      if (bjobs.length && !(await runJobs(slot, bjobs))) return empty;
-      for (const c of niceNumbers(a, b, CFG.nicePts)) cs.add(c);
+      // a timeout here costs only the jump and hole dots, not the curve's arrows and end dots
+      const ok = !bjobs.length || (await runJobs(slot, bjobs));
+      if (ok) for (const c of [...niceNumbers(a, b, CFG.nicePts), ...bounds, ...holes]) if (c >= a && c <= b) cs.add(c);
 
-      // look at each point and just either side of it
+      // look at each point and either side of it, at three distances: a one-sided limit is
+      // settled if the values agree to within 1.5 px and the differences shrink towards c
+      // (they don't at a log asymptote, however flat it looks, or in an oscillation)
       const pts = [...cs];
       const dOf = (c) => Math.max(Math.abs(c) * 1e-12, (b - a) * 1e-9);
+      const settled = (f3, f2, f1) => near(f1, f2) && (f1 === f2 || Math.abs(f3 - f2) > 3 * Math.abs(f2 - f1));
       const pjob = {
         done: false,
-        request: () => pts.flatMap((c) => { const d = dOf(c); return [c - 10 * d, c - d, c, c + d, c + 10 * d]; }),
+        request: () => pts.flatMap((c) => { const d = dOf(c); return [c - 100 * d, c - 10 * d, c - d, c, c + d, c + 10 * d, c + 100 * d]; }),
         consume(s, x, y) {
           pts.forEach((c, k) => {
-            const v = [0, 1, 2, 3, 4].map((j) => (finite(x[5 * k + j], y[5 * k + j]) ? val(x[5 * k + j], y[5 * k + j]) : NaN));
-            const [l2, l1, y0, r1, r2] = v;
-            if (![l2, l1, r1, r2].every(isFinite) || !near(l1, l2) || !near(r1, r2)) return;   // no settled limits
+            const v = [0, 1, 2, 3, 4, 5, 6].map((j) => (finite(x[7 * k + j], y[7 * k + j]) ? val(x[7 * k + j], y[7 * k + j]) : NaN));
+            const [l3, l2, l1, y0, r1, r2, r3] = v;
+            if (![l3, l2, l1, r1, r2, r3].every(isFinite) || !settled(l3, l2, l1) || !settled(r3, r2, r1)) return;
             if (near(l1, r1)) {   // the curve runs through c
               const L = (l1 + r1) / 2;
               if (!isFinite(y0)) open.push(P(c, L));
@@ -477,6 +576,7 @@
             // a jump at c
             const i = Math.min(N - 1, Math.max(0, Math.floor(((c - a) / (b - a)) * N)));
             breaks.push(frac(i, c));
+            if (tooMany) return;
             if (isFinite(y0) && near(y0, l1)) { closed.push(P(c, l1)); open.push(P(c, r1)); }
             else if (isFinite(y0) && near(y0, r1)) { closed.push(P(c, r1)); open.push(P(c, l1)); }
             else { open.push(P(c, l1), P(c, r1)); if (isFinite(y0)) closed.push(P(c, y0)); }
@@ -484,7 +584,7 @@
           pjob.done = true;
         },
       };
-      if (pts.length && !(await runJobs(slot, [pjob]))) return empty;
+      if (ok && pts.length) await runJobs(slot, [pjob]);
     }
 
     // "Ends": find off-screen excursions that are really asymptotes
@@ -744,16 +844,30 @@
       const anyOn = [...cache.values()].some(active);
       if (!anyOn) return orig.call(Calc, opts, cb);
       shotQueue = shotQueue.then(() => new Promise((done) => {
-        const finish = (data) => {
-          exportView = null;
-          lastSig = '';
-          kick().finally(done);   // back to the screen
-          if (cb) cb(data);
+        let back = null;
+        const toScreen = () => {   // back to the screen, once
+          if (!back) {
+            exportView = null;
+            lastSig = '';
+            back = kick().catch(() => {}).then(done);
+          }
+          return back;
         };
-        exportView = viewForShot(o);
-        kick()
+        // the image is handed over only after the screen's arrows are back, so anything that
+        // reads the graph in the callback sees the screen's drawing
+        const finish = (data) => { clearTimeout(guard); toScreen().then(() => { if (cb) cb(data); }); };
+        // if Desmos never answers, don't leave the export's drawing up or block later exports
+        const guard = setTimeout(toScreen, 30000);
+        try { exportView = viewForShot(o); } catch (err) { exportView = null; }
+        kick().catch(() => {})
           .then(() => sleep(50))   // let Desmos take in the new expressions
-          .then(() => orig.call(Calc, opts, finish), () => orig.call(Calc, opts, finish));
+          .then(() => {
+            try { orig.call(Calc, opts, finish); } catch (err) {
+              clearTimeout(guard);
+              toScreen();
+              console.warn('[desmos arrows] asyncScreenshot failed:', err);
+            }
+          });
       }));
     };
     hooked.arwHooked = true;

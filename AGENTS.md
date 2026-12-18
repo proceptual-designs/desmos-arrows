@@ -61,7 +61,16 @@ skipped.
 `computeCurve` then works in pixel space:
 
 - **Edge crossings:** a coarse sample (1500 points across the screen, or 4000 across the domain
-  for parametric and polar curves), refined with a fine sample in each crossing interval.
+  for parametric and polar curves), refined with a fine sample in each crossing interval. On a
+  `y = f(x)` or `x = g(y)` curve, a crossing that is really a jump off the screen (a fine step far
+  bigger than the steps either side, `fineJump`) gets no arrow: Desmos draws no line across it.
+- **Numbers sent to Desmos** are exact (`num`, used for every sample position) or 15 significant
+  digits (`fmt`, for drawing), never rounded to a fixed number of decimals, which would move
+  samples at deep zoom. Very large and very small numbers are written `m·10^{k}`: Desmos would
+  read `1e+30` as 1·e + 30.
+- **Curves Desmos can't evaluate this way** (list-valued ones such as `x + [1,2,3]`): after two
+  coarse samples get no answer at all, the curve's slot is marked dead and skipped until the
+  expression changes, so its timeout doesn't hold up every redraw of the other curves.
 - **Arrowheads:** back along the tangent from the crossing, then out to each side, drawn as
   `polygon(A, tip, B, tip)`. The tip goes exactly on the screen edge (the ray through the
   crossing is extended to the edge), so none of the curve shows beyond it. Exits are detected
@@ -74,24 +83,31 @@ skipped.
   every exit.
 - **End dots:** each domain end is found by bisection, then snapped to the simplest nearby number
   (a fraction, a fraction of π, or the square root of a fraction). Desmos evaluates the curve
-  there: defined means a closed dot, undefined an open dot. Values Desmos must evaluate at
-  exactly are sent at full precision (`num`), not `fmt`'s 12 decimals: rounded, an end at
-  -4/3 or 2π lands just outside `x ≤ -4/3` and would get an open dot.
+  there: defined means a closed dot, undefined an open dot, put at the curve's limit and only if
+  the curve settles towards one (no dot in an oscillation such as sin(1/x)).
+  - The numbers in the curve's restrictions and piecewise conditions (`boundsOf`) are evaluated
+    by Desmos, and an end near one of them is tested at exactly that value. Computed here, 7π/6
+    can be one unit in the last place away from Desmos's own value, on the wrong side of the end.
+  - A single undefined sample between defined ones is a hole, not a domain end; it goes to the
+    hole check below.
 - **Jumps, holes and single points** (`y = f(x)`, `x = g(y)`, `f(x) = …` and bare expressions in
   x, when end dots are on and the popup's "Mark jumps and holes" is on):
-  - Jumps: a sample step much bigger than its neighbours (`jumpPx`, at most `maxJumps`) is
-    bisected; if the gap doesn't shrink, it is a jump, and its position is snapped as above.
+  - Jumps: a sample step much bigger than its neighbours (`jumpPx`) is bisected; if the gap
+    doesn't shrink, it is a jump, and its position is snapped as above. With more than `maxJumps`
+    in view, no jumps are marked (rather than only the first ones).
   - Holes can't be seen in the samples, so the curve is also evaluated at "nice" numbers in view
-    (`niceNumbers`: fractions with small denominators, or round decimals on a wide view, and
-    fractions of π; about `nicePts` of them).
-  - Each such point c is evaluated at c−10δ, c−δ, c, c+δ, c+10δ. If both one-sided limits are
+    (`niceNumbers`: fractions with small denominators, decimals on the view's own scale, square
+    roots and fractions of π; about `nicePts` of them), and at the numbers in its conditions.
+  - Each such point c is evaluated at c ± δ, 10δ and 100δ. A one-sided limit is settled if the
+    values agree to within 1.5 px and the differences shrink towards c. If both limits are
     settled and agree, an undefined c is a hole (open dot) and a c off the limit is a single point
     (closed dot, plus an open dot at the limit). If they disagree, it is a jump: a closed dot on
     the side c belongs to and an open dot on the other, and the branch is split for "Ends".
-    Unsettled limits (asymptotes, oscillation such as sin(1/x)) give no dots.
+    Unsettled limits (asymptotes, log singularities, oscillation such as sin(1/x)) give no dots.
+  - If this sampling times out, only the jump and hole dots are lost.
   - Not covered: parametric and polar curves, and holes at numbers that aren't "nice" at the
-    current zoom (zooming in finds them).
-  - Cost: about 5 × `nicePts` extra evaluations per redraw for each curve with dots on.
+    current zoom (0.73 is found once the view is narrow enough for hundredths).
+  - Cost: about 7 × `nicePts` extra evaluations per redraw for each curve with dots on.
 
 All tuning constants are in `CFG` at the top of `content.js`, and are exposed in the console as
 `desmosArrows.CFG`.
@@ -140,7 +156,10 @@ screen's, so arrows computed for the screen would stop short of, or run past, th
 
 `hookScreenshots` wraps `Calc.asyncScreenshot`. For each call it sets `exportView` (the image's view,
 from `viewForShot`, with `k = graphLineWidth / 2.5` to scale sizes the way Desmos scales lines),
-redraws, takes the picture, then clears `exportView` and redraws for the screen. Calls are queued.
+redraws, takes the picture, then clears `exportView` and redraws for the screen. The callback gets
+the image only after that redraw, so code that reads the graph there sees the screen's drawing.
+Calls are queued. If Desmos throws, or doesn't answer within 30 s, the screen's drawing is put
+back and the queue moves on.
 The dialog does not re-render its preview when the graph changes, so redrawing cannot loop.
 `npm test` checks both the export and the return to the screen. Share → Print draws correctly
 without any of this (checked by hand). Not covered: the synchronous `Calc.screenshot`, which can't
@@ -179,10 +198,11 @@ see above; the options the Export Image dialog passes are not documented).
 
 ## Later
 
-- **Better hole detection.** Holes are only found at "nice" numbers (simple fractions, fractions
-  of π) at the current zoom, so a hole at, say, x = 0.73 is missed until you zoom in. Ideas: look
-  for removable singularities in the expression itself (a factor that cancels), or check points
-  where neighbouring samples disagree about the slope.
+- **Better hole detection.** Holes are only found at "nice" numbers at the current zoom (simple
+  fractions, decimals on the view's scale, square roots, fractions of π), so a hole at x = 0.73 is
+  missed on a wide view, and one at e or ln 2 at any zoom. Ideas: look for removable
+  singularities in the expression itself (a factor that cancels), or check points where
+  neighbouring samples disagree about the slope.
 - Jumps and holes on parametric and polar curves.
 
 ## Rules for changes
@@ -224,7 +244,7 @@ node tests/browser-test.mjs chrome     # one browser
 The test starts the installed Chrome and Firefox headless, each with a new temporary profile, and
 loads the extension. In Chrome it uses Puppeteer's `enableExtensions`; in Firefox,
 `browser.installExtension`. It then opens desmos.com/calculator (so it needs a network connection)
-and checks 22 things in each browser:
+and checks 24 things in each browser:
 
 - the extension runs and its settings arrive
 - arrowheads for `y = 1/x` with Ends
@@ -234,8 +254,10 @@ and checks 22 things in each browser:
 - dots at the jumps of `floor(x)` and at the hole of `(x²−1)/(x−1)`
 - an open dot at the hole of the bare expression `tan(x)/x`, gone when "Mark jumps and holes" is off
 - new expressions get the same automatic colours with the add-on on as without
+- a square wave gets no arrows at its jumps, and an end at `x ≤ 7π/6` gets a closed dot
 - arrow tips exactly on the screen edge
-- an exported image gets arrows at its own edges, and the screen's arrows return afterwards
+- an exported image gets arrows at its own edges, and the screen's arrows are back by the time
+  the image is handed over
 - the style menu opens (by long-pressing the expression icon) and has the four buttons and two
   size rows, with icons that render
 - clicking "All" updates the menu and the label saved in the graph

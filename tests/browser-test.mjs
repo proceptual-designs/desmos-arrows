@@ -128,6 +128,27 @@ try {
   check('bare expression tan(x)/x gets an open dot at (0, 1)', bare.on === '0,1', bare.on);
   check('"Mark jumps and holes" off removes it', bare.off === '', bare.off);
 
+  // a square wave with Ends: Desmos draws no line across its jumps, so they get no arrows; only
+  // the left end, where y = 0 leaves the screen, gets one. And an end at 7π/6 is tested at
+  // exactly Desmos's value of 7π/6, so "x ≤ 7π/6" gets a closed dot.
+  const sq = await page.evaluate(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const lat = (id) => (Calc.getState().expressions.list.find((e) => e.id === id) || {}).latex || '';
+    Calc.setMathBounds({ left: -10, right: 10, bottom: -5, top: 5 });
+    Calc.setExpression({ id: 'u1', latex: 'y=10\\operatorname{mod}\\left(\\operatorname{floor}\\left(x\\right),2\\right)' });
+    Calc.setExpression({ id: 'u2', latex: 'y=\\sin\\left(x\\right)\\left\\{0\\le x\\le\\frac{7\\pi}{6}\\right\\}' });
+    await sleep(500);
+    desmosArrows.set('u1', { arrows: 'ends', dots: true });
+    desmosArrows.set('u2', { dots: true });
+    await sleep(4000);
+    const tips = [...lat('arw_a_u1').matchAll(/\\left\[(.*?)\\right\]/g)].map((m) => (m[1].match(/\\left\(/g) || []).length);
+    const r = { arrows: tips[0] || 0, closed: (lat('arw_c_u2').match(/\\left\(/g) || []).length, open: (lat('arw_o_u2').match(/\\left\(/g) || []).length };
+    Calc.removeExpression({ id: 'u1' }); Calc.removeExpression({ id: 'u2' });
+    return r;
+  });
+  check('a square wave gets no arrows at its jumps', sq.arrows === 1, `${sq.arrows} arrows`);
+  check('an end at x ≤ 7π/6 gets a closed dot', sq.closed === 2 && sq.open === 0, `closed ${sq.closed}, open ${sq.open}`);
+
   // rebuilding the add-on's folder must not reset Desmos's colour rotation for new expressions
   const colours = await page.evaluate(async () => {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -162,7 +183,8 @@ try {
   check('arrow tips are on the screen edge', tip.length === 4 && tip.every((d) => d < 1e-6), tip.map((d) => d.toExponential(1)).join(' '));
 
   // Export Image: a square export of a wide screen shows more y, so y = 1/x's vertical arrows must
-  // reach the image's edges (y near ±10), not the screen's; afterwards the screen arrows return
+  // reach the image's edges (y near ±10), not the screen's (watched while the export runs); the
+  // screen's arrows are back by the time the image is handed over, and stay
   const ex = await page.evaluate(async () => {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const ys = () => [...((Calc.getState().expressions.list.find((e) => e.id === 'arw_a_t1') || {}).latex || '')
@@ -171,16 +193,19 @@ try {
     Calc.setMathBounds({ left: -10, right: 10, bottom: -5, top: 5 });
     await sleep(2500);
     const screenTop = Math.max(...ys()), before = drawn();
-    const inShot = await new Promise((res) => Calc.asyncScreenshot({
+    let inShot = -Infinity;
+    const watch = setInterval(() => { inShot = Math.max(inShot, ...ys()); }, 5);
+    const inCallback = await new Promise((res) => Calc.asyncScreenshot({
       width: 500, height: 500, mode: 'preserveX', targetPixelRatio: 1, format: 'png',
       mathBounds: { left: -10, right: 10, bottom: -5, top: 5 },
       settings: { graphLineWidth: 2.5, pointLineWidth: 7.5 },
-    }, () => res(Math.max(...ys()))));
+    }, () => res(drawn())));
+    clearInterval(watch);
     await sleep(2500);
-    return { screenTop, inShot, restored: drawn() === before };
+    return { screenTop, inShot, restored: inCallback === before && drawn() === before };
   });
   check('exported image gets arrows at its own edges', ex.screenTop < 5.1 && ex.inShot > 9.5, `screen top arrow y ${ex.screenTop.toFixed(2)}, in export ${ex.inShot.toFixed(2)}`);
-  check('screen arrows return after an export', ex.restored);
+  check('screen arrows are back when the exported image is handed over', ex.restored);
   await page.mouse.move(5, 5);
   await page.screenshot({ path: `${OUT}/${which}-graph.png` });
 
