@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Desmos Arrows &amp; End Dots</title>
+<style>
+  body { margin: 0; width: 300px; font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: #222; }
+  header { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid #e5e5e5; }
+  header img { width: 28px; height: 28px; }
+  header h1 { margin: 0; font-size: 14px; font-weight: 600; }
+  header .ver { color: #888; font-size: 11px; font-weight: 400; }
+  main { padding: 12px 14px 14px; }
+  .row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .row label, .setting > label { font-weight: 600; cursor: pointer; }
+  .hint { margin: 4px 0 0; color: #666; font-size: 12px; }
+  .switch { position: relative; flex: none; width: 34px; height: 20px; margin-top: 1px; }
+  .switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+  .track { position: absolute; inset: 0; border-radius: 10px; background: #c8c8c8; transition: background .15s; pointer-events: none; }
+  .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+                  background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .15s; }
+  .switch input:checked + .track { background: #2d70b3; }
+  .switch input:checked + .track::after { transform: translateX(14px); }
+  .switch input:focus-visible + .track { outline: 2px solid #2d70b3; outline-offset: 2px; }
+  .setting + .setting { margin-top: 14px; padding-top: 12px; border-top: 1px solid #eee; }
+  .slider-row { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+  .slider-row input[type=range] { flex: 1; accent-color: #2d70b3; }
+  .slider-row output { width: 52px; text-align: right; font-variant-numeric: tabular-nums; color: #333; }
+  footer { padding: 0 14px 12px; color: #888; font-size: 11.5px; }
+</style>
+</head>
+<body>
+<header>
+  <img src="icons/icon48.png" alt="">
+  <h1>Desmos Arrows &amp; End Dots <span class="ver" id="ver"></span></h1>
+</header>
+<main>
+  <div class="setting row">
+    <div>
+      <label for="hideFolder">Hide the add-on's folder</label>
+      <p class="hint">Keeps the folder of generated arrows and dots out of the expression list. They still
+        draw, and the folder stays hidden in saved graphs, even for people without the extension.</p>
+    </div>
+    <span class="switch">
+      <input type="checkbox" id="hideFolder" role="switch">
+      <span class="track"></span>
+    </span>
+  </div>
+  <div class="setting">
+    <label for="delay">Redraw delay</label>
+    <div class="slider-row">
+      <input type="range" id="delay" min="0" max="400" step="10">
+      <output id="delayOut" for="delay"></output>
+    </div>
+    <p class="hint">How often arrows and dots are redrawn while you pan, zoom or drag a slider.
+      Lower feels smoother; raise it if a large graph becomes sluggish. Default 50 ms.</p>
+  </div>
+</main>
+<footer>Arrows, dots and sizes are set per curve in its style menu on desmos.com/calculator.</footer>
+<script src="popup.js"></script>
+</body>
+</html>

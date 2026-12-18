@@ -1,0 +1,799 @@
+// Desmos Arrows & End Dots (Chrome extension content script, runs in the page context)
+
+/* global Calc */
+
+/*
+  How it works
+  - Desmos only evaluates the curves. Each enabled curve gets a hidden list X_{arw…} and one or two
+    helper expressions [expr for x = X]. Changing X makes Desmos evaluate the curve at new points.
+  - The JavaScript finds where the curve crosses the screen edge (refined with a second, fine
+    sample), finds domain ends by bisection, and builds arrowheads in pixel space (back along
+    the tangent, then out to each side), drawn as polygon(A, tip, B, tip).
+  - Closed or open dot: the bisected end is snapped to the simplest nearby number (a fraction,
+    a fraction of π, or the square root of a fraction). Desmos then evaluates the curve there:
+    defined means a closed dot, undefined means an open dot.
+  - "Ends": arrows only where a branch of the graph leaves for good. Branches are split at
+    undefined points and at asymptotes (an off-screen excursion whose peak keeps growing as it
+    is zoomed into). "All": an arrow at every place the graph leaves the screen.
+  - All generated expressions live in one folder. Settings are kept in the labels of the hidden
+    X_{arw…} lists, so they are saved with the graph. Edits made by the script are kept out of the
+    undo history.
+
+  Console: desmosArrows.refresh(), desmosArrows.set(id, {arrows: 'ends', dots: true}), desmosArrows.CFG
+*/
+
+(function () {
+  'use strict';
+
+  const CFG = {
+    coarseScreen: 1500,   // samples across the screen for y = f(x) and x = g(y)
+    coarseDomain: 4000,   // samples across the domain for parametric and polar curves
+    fine: 200,            // samples inside each edge-crossing interval
+    maxFine: 8000,
+    bisectPts: 40,        // samples per level when bisecting towards a domain end
+    bisectLevels: 4,
+    zoomPts: 40,          // samples per level when testing an off-screen excursion for an asymptote
+    zoomLevels: 3,
+    unboundedPx: 0.5,     // still growing by this much at the last zoom level => asymptote
+    lenPx: 16,            // arrowhead length along the curve, px (at default thickness)
+    halfPx: 8,            // arrowhead half-width, px
+    marginPx: 2,          // tip inset from the screen edge, px (half the line width is added)
+    defaultLW: 2.5,
+    defaultPointSize: 9,
+    polarDefault: [0, 12 * Math.PI],
+    paramDefault: [0, 1],
+    debounceMs: 50,       // redraw delay when the extension's setting is not available
+    timeoutMs: 3000,
+    chunk: 9000,          // Desmos lists hold at most 10000 entries
+    defaults: { arrows: 'none', dots: false, arrowSize: null, dotSize: null },
+    hideFolderDefault: true,
+  };
+  // The extension's popup setting arrives as <html data-arw-hide-folder="1|0">, set by bridge.js
+  const hideFolder = () => {
+    const v = document.documentElement.dataset.arwHideFolder;
+    return v === undefined ? CFG.hideFolderDefault : v === '1';
+  };
+  // automatic sizes follow the curve's line width
+  const autoArrow = (lw) => CFG.lenPx * Math.max(0.6, Math.pow(lw / CFG.defaultLW, 0.75));
+  const autoDot = (lw) => (lw > CFG.defaultLW ? (CFG.defaultPointSize * lw) / CFG.defaultLW : CFG.defaultPointSize);
+
+  const P = 'arw_';
+  const FOLDER = P + 'folder';
+  const NOTE = P + 'note';
+  const NOTE_TEXT =
+    'Arrows & end dots: made by the Desmos Arrows & End Dots Chrome extension. ' +
+    'Turn them on per curve in its style menu, under the line style: arrows None / Ends / All, and end dots on or off. ' +
+    'Everything in this folder is generated and is redrawn whenever you pan, zoom or edit, but only while the add-on is running. ' +
+    'Without it, the arrows and dots stay exactly as last drawn, so a shared graph still shows them. ' +
+    'Please do not edit these by hand. Each hidden X_arw list stores one curve\'s settings in its label.';
+
+  // ---------- small helpers ----------
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const isOurs = (e) => String(e.id).startsWith(P);
+  const fmt = (n) => {
+    if (!isFinite(n)) return '0';
+    let s = n.toFixed(12);
+    if (s.includes('.')) s = s.replace(/0+$/, '').replace(/\.$/, '');
+    return s === '-0' ? '0' : s;
+  };
+  const pt = (p) => `\\left(${fmt(p[0])},${fmt(p[1])}\\right)`;
+  const list = (a) => `\\left[${a.join(',')}\\right]`;
+  const linspace = (a, b, k) => Array.from({ length: k + 1 }, (_, j) => a + ((b - a) * j) / k);
+  const finite = (x, y) => isFinite(x) && isFinite(y);
+
+  function quiet(fn) {   // keep the add-on's edits out of the undo history
+    const c = Calc.controller;
+    const ok = c && typeof c.pushWithHistoryReplacement === 'function';
+    if (ok) c.pushWithHistoryReplacement();
+    try { fn(); } finally { if (ok) c.popWithHistoryReplacement(); }
+  }
+
+  function idsFor(id) {
+    let san = String(id).replace(/[^A-Za-z0-9]/g, '');
+    if (!san) san = 'h' + Math.abs([...String(id)].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) | 0, 7));
+    return { x: `${P}x_${id}`, a: `${P}a_${id}`, c: `${P}c_${id}`, o: `${P}o_${id}`, v: `X_{arw${san}}` };
+  }
+  const encode = (s) => `arrows=${s.arrows};dots=${s.dots ? 1 : 0}` +
+    (s.arrowSize ? `;as=${s.arrowSize}` : '') + (s.dotSize ? `;ds=${s.dotSize}` : '');
+  function decode(label) {
+    const g = (re) => re.exec(label || '');
+    const m = g(/arrows=(none|ends|all)/), d = g(/dots=(\d)/), as = g(/as=([\d.]+)/), ds = g(/ds=([\d.]+)/);
+    return {
+      arrows: m ? m[1] : 'none', dots: !!(d && d[1] === '1'),
+      arrowSize: as ? +as[1] : null, dotSize: ds ? +ds[1] : null,
+    };
+  }
+  const active = (s) => s && (s.arrows !== 'none' || s.dots);
+
+  // ---------- which expressions are curves, and how to sample them ----------
+  function parseCurve(e) {
+    if (!e || e.type !== 'expression' || !e.latex) return null;
+    const an = Calc.expressionAnalysis && Calc.expressionAnalysis[e.id];
+    if (an && (an.isError || !an.isGraphable)) return null;
+    const L = e.latex.trim();
+    let m;
+    if ((m = L.match(/^y=([\s\S]+)$/))) return { kind: 'fx', ex: m[1] };
+    if ((m = L.match(/^x=([\s\S]+)$/))) return { kind: 'fy', ex: m[1] };
+    if ((m = L.match(/^r=([\s\S]+)$/))) return { kind: 'polar', ex: m[1], dom: e.polarDomain, def: CFG.polarDefault };
+    if ((m = L.match(/^([A-Za-z](?:_\{?[A-Za-z0-9]+\}?)?)\\left\(x\\right\)=/)))
+      return { kind: 'fx', ex: `${m[1]}\\left(x\\right)` };
+    const bare = L.replace(/\\left\\\{[\s\S]*?\\right\\\}/g, '');
+    if (/^\\left\(/.test(L) && /\\right\)$/.test(L) && /(^|[^A-Za-z\\])t([^A-Za-z]|$)/.test(L))
+      return { kind: 'param', ex: L, dom: e.parametricDomain, def: CFG.paramDefault };
+    if (!/=|<|>|\\le|\\ge/.test(bare) && /(^|[^A-Za-z\\])x([^A-Za-z]|$)/.test(bare)) return { kind: 'fx', ex: L };
+    return null;   // implicit curves, inequalities, points, etc.
+  }
+
+  function helperLatex(kind, ex, v) {
+    // join([body for var = X[2...]], X[1]): X[1] is a fresh number each time, so every
+    // evaluation is recognisable and the value always changes.
+    const h = (body, variable) =>
+      `\\operatorname{join}\\left(\\left[${body}\\operatorname{for}${variable}=${v}\\left[2...\\right]\\right],${v}\\left[1\\right]\\right)`;
+    const g = `\\left(${ex}\\right)`;
+    switch (kind) {
+      case 'fx': return { y: h(g, 'x') };
+      case 'fy': return { x: h(g, 'y') };
+      case 'polar': return {
+        x: h(`${g}\\cos\\left(\\theta\\right)`, '\\theta'),
+        y: h(`${g}\\sin\\left(\\theta\\right)`, '\\theta'),
+      };
+      case 'param': return { x: h(`${ex}.x`, 't'), y: h(`${ex}.y`, 't') };
+    }
+    return {};
+  }
+
+  // ---------- evaluation slots ----------
+  const slots = new Map();
+  let generation = 0, nonce = 0;
+
+  function slotFor(id, curve) {
+    const key = `${generation}|${curve.kind}|${curve.ex}`;
+    let s = slots.get(id);
+    if (s && s.key === key) return s;
+    if (s) dropSlot(id);
+    const n = idsFor(id);
+    const hl = helperLatex(curve.kind, curve.ex, n.v);
+    s = {
+      key, xId: n.x, v: n.v,
+      hx: hl.x ? Calc.HelperExpression({ latex: hl.x }) : null,
+      hy: hl.y ? Calc.HelperExpression({ latex: hl.y }) : null,
+    };
+    slots.set(id, s);
+    return s;
+  }
+  function dropSlot(id) {
+    const s = slots.get(id);
+    if (!s) return;
+    if (s.hx) s.hx.unobserveAll();
+    if (s.hy) s.hy.unobserveAll();
+    slots.delete(id);
+  }
+
+  function sampleRaw(slot, sLatex, n) {
+    const tag = ++nonce;
+    const wait = (h) => new Promise((resolve) => {
+      if (!h) return resolve(null);
+      let done = false;
+      const ok = () => { const v = h.listValue; return v && v.length === n + 1 && v[n] === tag; };
+      const fin = (v) => { if (done) return; done = true; clearTimeout(t); h.unobserve('listValue'); resolve(v); };
+      const t = setTimeout(() => fin(ok() ? h.listValue.slice(0, n) : undefined), CFG.timeoutMs);
+      h.observe('listValue', () => { if (ok()) fin(h.listValue.slice(0, n)); });
+    });
+    const p = Promise.all([wait(slot.hx), wait(slot.hy)]);
+    quiet(() => Calc.setExpression({
+      id: slot.xId,
+      latex: `${slot.v}=\\operatorname{join}\\left(\\left[${tag}\\right],${sLatex}\\right)`,
+    }));
+    return p;
+  }
+
+  async function sample(slot, s, coarse) {
+    let X = [], Y = [];
+    if (coarse) {
+      const [hx, hy] = await sampleRaw(slot, `${fmt(coarse.a)}+${fmt(coarse.d)}\\cdot\\left[0...${coarse.N}\\right]`, s.length);
+      if (hx === undefined || hy === undefined) return null;
+      return { s, x: hx || s, y: hy || s };
+    }
+    for (let o = 0; o < s.length; o += CFG.chunk) {
+      const part = s.slice(o, o + CFG.chunk);
+      const [hx, hy] = await sampleRaw(slot, list(part.map(fmt)), part.length);
+      if (hx === undefined || hy === undefined) return null;
+      X = X.concat(hx || part); Y = Y.concat(hy || part);
+    }
+    return { s, x: X, y: Y };
+  }
+
+  async function runJobs(slot, jobs) {
+    let act = jobs.filter((j) => !j.done);
+    while (act.length) {
+      const reqs = act.map((j) => j.request().map((v) => +fmt(v)));
+      const res = await sample(slot, reqs.flat());
+      if (!res) return false;
+      let o = 0;
+      act.forEach((j, k) => {
+        const n = reqs[k].length;
+        j.consume(reqs[k], res.x.slice(o, o + n), res.y.slice(o, o + n));
+        o += n;
+      });
+      act = act.filter((j) => !j.done);
+    }
+    return true;
+  }
+
+  // numeric value of a domain bound such as "2\pi"
+  const numHelpers = new Map();
+  function evalNum(latex) {
+    if (latex == null || String(latex).trim() === '') return Promise.resolve(NaN);
+    const v = Number(latex);
+    if (isFinite(v)) return Promise.resolve(v);
+    let h = numHelpers.get(latex);
+    if (!h) { h = Calc.HelperExpression({ latex }); numHelpers.set(latex, h); }
+    return new Promise((res) => {
+      if (isFinite(h.numericValue)) return res(h.numericValue);
+      const t = setTimeout(() => { h.unobserve('numericValue'); res(h.numericValue); }, 1000);
+      h.observe('numericValue', () => { clearTimeout(t); h.unobserve('numericValue'); res(h.numericValue); });
+    });
+  }
+  async function domainOf(curve) {
+    const d = curve.dom || {};
+    const [a, b] = await Promise.all([evalNum(d.min), evalNum(d.max)]);
+    return [isFinite(a) ? a : curve.def[0], isFinite(b) ? b : curve.def[1]];
+  }
+
+  // ---------- "nice" numbers for deciding open vs closed ends ----------
+  function simplest(lo, hi, depth) {   // simplest fraction in [lo, hi], 0 < lo <= hi
+    const fl = Math.floor(lo);
+    if (fl === lo) return [fl, 1];
+    if (fl + 1 <= hi) return [fl + 1, 1];
+    if (depth > 40) return null;
+    const r = simplest(1 / (hi - fl), 1 / (lo - fl), depth + 1);
+    return r && [fl * r[0] + r[1], r[0]];
+  }
+  function simplestIn(lo, hi) {
+    if (lo > hi) [lo, hi] = [hi, lo];
+    if (lo <= 0 && hi >= 0) return [0, 1];
+    if (hi < 0) { const r = simplest(-hi, -lo, 0); return r && [-r[0], r[1]]; }
+    return simplest(lo, hi, 0);
+  }
+  function candidates(a, b) {
+    const w = Math.max(Math.abs(b - a), 1e-12 * Math.max(1, Math.abs(a)));
+    const lo = Math.min(a, b) - w, hi = Math.max(a, b) + w;
+    const out = [];
+    const r = simplestIn(lo, hi);
+    if (r && r[1] <= 1000) out.push(r[0] / r[1]);
+    const rp = simplestIn(lo / Math.PI, hi / Math.PI);
+    if (rp && rp[0] !== 0 && rp[1] <= 48) out.push((rp[0] / rp[1]) * Math.PI);
+    if (lo > 0) {
+      const rs = simplestIn(lo * lo, hi * hi);
+      if (rs && rs[1] <= 100) out.push(Math.sqrt(rs[0] / rs[1]));
+    }
+    if (hi < 0) {
+      const rs = simplestIn(hi * hi, lo * lo);
+      if (rs && rs[1] <= 100) out.push(-Math.sqrt(rs[0] / rs[1]));
+    }
+    return out;
+  }
+
+  // ---------- one curve ----------
+  async function computeCurve(en, V) {
+    const empty = { en, arrows: [], closed: [], open: [] };
+    const e = en.expr, st = en.settings;
+    const curve = parseCurve(e);
+    if (!curve || e.hidden) return empty;
+    const lw = parseFloat(e.lineWidth) || CFG.defaultLW;
+    const slot = slotFor(en.id, curve);
+
+    let a, b, N;
+    if (curve.kind === 'fx') { a = V.L; b = V.R; N = CFG.coarseScreen; }
+    else if (curve.kind === 'fy') { a = V.B; b = V.T; N = CFG.coarseScreen; }
+    else { [a, b] = await domainOf(curve); N = CFG.coarseDomain; }
+    if (!(b > a)) return empty;
+    const fa = +fmt(a), fd = +fmt((b - a) / N);
+    const s0 = Array.from({ length: N + 1 }, (_, i) => fa + i * fd);
+    const C = await sample(slot, s0, { a: fa, d: fd, N });
+    if (!C) return empty;
+
+    const m = CFG.marginPx + lw / 2;
+    const box = { x0: V.L + m / V.sx, x1: V.R - m / V.sx, y0: V.B + m / V.sy, y1: V.T - m / V.sy };
+    const ins = (x, y) => finite(x, y) && x >= box.x0 && x <= box.x1 && y >= box.y0 && y <= box.y1;
+    const onScreen = (x, y) => finite(x, y) && x >= V.L && x <= V.R && y >= V.B && y <= V.T;
+    const cx = (V.L + V.R) / 2, cy = (V.B + V.T) / 2;
+    const dist = (x, y) => Math.hypot((x - cx) * V.sx, (y - cy) * V.sy);
+    const fin = (i) => finite(C.x[i], C.y[i]);
+    const frac = (i, s) => i + (s - C.s[i]) / (C.s[i + 1] - C.s[i]);
+
+    const crossings = [], breaks = [], closed = [], open = [];
+    const addCross = (key, seg) =>
+      crossings.push({ key, seg, exit: ins(seg[0], seg[1]) && !ins(seg[2], seg[3]) });
+
+    const jobs = [];
+    const nCross = [];
+    for (let i = 0; i < N; i++) {
+      const f0 = fin(i), f1 = fin(i + 1);
+      if (f0 && f1) { if (ins(C.x[i], C.y[i]) !== ins(C.x[i + 1], C.y[i + 1])) nCross.push(i); }
+      else if (f0 !== f1) jobs.push(endJob(i));
+      else breaks.push(i + 0.5);
+    }
+    const k = Math.max(2, Math.min(CFG.fine, Math.floor(CFG.maxFine / Math.max(1, nCross.length)) - 1));
+    for (const i of nCross) jobs.push(crossJob(i, k));
+
+    function crossJob(i, kk) {
+      return {
+        done: false,
+        request: () => linspace(C.s[i], C.s[i + 1], kk),
+        consume(s, x, y) {
+          let seg = [C.x[i], C.y[i], C.x[i + 1], C.y[i + 1]], key = i + 0.5;
+          for (let j = 0; j < kk; j++) {
+            if (finite(x[j], y[j]) && finite(x[j + 1], y[j + 1]) && ins(x[j], y[j]) !== ins(x[j + 1], y[j + 1])) {
+              seg = [x[j], y[j], x[j + 1], y[j + 1]]; key = frac(i, (s[j] + s[j + 1]) / 2); break;
+            }
+          }
+          addCross(key, seg);
+          this.done = true;
+        },
+      };
+    }
+
+    // walk from the defined side towards the undefined side of a domain end
+    function endJob(i) {
+      const left = fin(i);
+      let sa = C.s[left ? i : i + 1], sb = C.s[left ? i + 1 : i];
+      let pa = left ? [C.x[i], C.y[i]] : [C.x[i + 1], C.y[i + 1]];
+      let level = 0, stage = 'bisect', cands = [];
+      const job = {
+        done: false,
+        request: () => (stage === 'bisect' ? linspace(sa, sb, CFG.bisectPts) : cands),
+        consume(s, x, y) {
+          if (stage === 'cand') {
+            const j = cands.findIndex((_, jj) => finite(x[jj], y[jj]));
+            if (j >= 0) closed.push([x[j], y[j]]);
+            else open.push(curve.kind === 'fx' ? [cands[0], pa[1]] : curve.kind === 'fy' ? [pa[0], cands[0]] : pa);
+            job.done = true;
+            return;
+          }
+          let q = -1;
+          for (let j = 0; j < s.length; j++) if (!finite(x[j], y[j])) { q = j; break; }
+          if (q <= 0) { job.done = true; breaks.push(frac(i, sb)); return; }
+          for (let j = 0; j < q - 1; j++) {
+            if (ins(x[j], y[j]) !== ins(x[j + 1], y[j + 1])) {
+              const seg = left ? [x[j], y[j], x[j + 1], y[j + 1]] : [x[j + 1], y[j + 1], x[j], y[j]];
+              addCross(frac(i, (s[j] + s[j + 1]) / 2), seg);
+            }
+          }
+          sa = s[q - 1]; sb = s[q]; pa = [x[q - 1], y[q - 1]];
+          level++;
+          const visible = onScreen(pa[0], pa[1]);
+          if (!visible || level >= CFG.bisectLevels) {
+            breaks.push(frac(i, (sa + sb) / 2));
+            if (!visible || !st.dots) { job.done = true; return; }
+            cands = candidates(sa, sb);
+            if (!cands.length) { closed.push(pa); job.done = true; return; }
+            stage = 'cand';
+          }
+        },
+      };
+      return job;
+    }
+
+    if (!(await runJobs(slot, jobs))) return empty;
+    crossings.sort((p, q) => p.key - q.key);
+
+    // "Ends": find off-screen excursions that are really asymptotes
+    if (st.arrows === 'ends') {
+      const zjobs = [];
+      for (let c = 0; c + 1 < crossings.length; c++) {
+        const c1 = crossings[c], c2 = crossings[c + 1];
+        if (!c1.exit || c2.exit) continue;
+        if (breaks.some((bk) => bk > c1.key && bk < c2.key)) continue;
+        const i0 = Math.floor(c1.key) + 1, i1 = Math.floor(c2.key);
+        if (i0 > i1) continue;
+        let js = i0;
+        for (let j = i0; j <= i1; j++) if (dist(C.x[j], C.y[j]) > dist(C.x[js], C.y[js])) js = j;
+        zjobs.push(zoomJob(js));
+      }
+      function zoomJob(js) {
+        let lo = C.s[Math.max(js - 1, 0)], hi = C.s[Math.min(js + 1, N)];
+        let best = dist(C.x[js], C.y[js]), lvl = 0;
+        return {
+          done: false,
+          request: () => linspace(lo, hi, CFG.zoomPts),
+          consume(s, x, y) {
+            if (x.some((v, j) => !finite(v, y[j]))) { breaks.push(js); this.done = true; return; }
+            let jj = 0;
+            for (let j = 1; j < s.length; j++) if (dist(x[j], y[j]) > dist(x[jj], y[jj])) jj = j;
+            const nb = dist(x[jj], y[jj]), inc = nb - best;
+            best = Math.max(best, nb);
+            lo = s[Math.max(jj - 1, 0)]; hi = s[Math.min(jj + 1, s.length - 1)];
+            lvl++;
+            if (lvl >= CFG.zoomLevels || best > 1e7) {
+              if (inc > CFG.unboundedPx || best > 1e7) breaks.push(js);
+              this.done = true;
+            }
+          },
+        };
+      }
+      await runJobs(slot, zjobs);
+    }
+
+    // choose which crossings get arrows
+    let chosen = [];
+    if (st.arrows === 'all') chosen = crossings;
+    else if (st.arrows === 'ends') {
+      const ev = [...crossings.map((c) => ({ k: c.key, c })), ...breaks.map((kk) => ({ k: kk }))].sort((p, q) => p.k - q.k);
+      let br = [];
+      const flush = () => {
+        if (br.length) {
+          if (!br[0].exit) chosen.push(br[0]);
+          const l = br[br.length - 1];
+          if (l.exit) chosen.push(l);
+        }
+        br = [];
+      };
+      for (const e2 of ev) { if (e2.c) br.push(e2.c); else flush(); }
+      flush();
+    }
+    const arrows = chosen.map((c) => arrowAt(c.seg, ins, box, V, st.arrowSize || autoArrow(lw))).filter(Boolean);
+
+    // ends of a parametric or polar domain
+    if (st.dots && (curve.kind === 'param' || curve.kind === 'polar')) {
+      const p0 = [C.x[0], C.y[0]], p1 = [C.x[N], C.y[N]];
+      const same = finite(...p0) && finite(...p1) && Math.hypot((p0[0] - p1[0]) * V.sx, (p0[1] - p1[1]) * V.sy) < 1;
+      if (!same) { if (onScreen(...p0)) closed.push(p0); if (onScreen(...p1)) closed.push(p1); }
+    }
+    const dedupe = (pts) => pts.filter((p, j) => onScreen(p[0], p[1]) &&
+      pts.findIndex((q) => Math.hypot((p[0] - q[0]) * V.sx, (p[1] - q[1]) * V.sy) < 1) === j);
+
+    return { en, arrows: st.arrows === 'none' ? [] : arrows, closed: st.dots ? dedupe(closed) : [], open: st.dots ? dedupe(open) : [] };
+  }
+
+  function arrowAt([xa, ya, xb, yb], ins, box, V, sizePx) {
+    const [p, q] = ins(xa, ya) ? [[xa, ya], [xb, yb]] : [[xb, yb], [xa, ya]];
+    const d = [q[0] - p[0], q[1] - p[1]];
+    let t = 1;
+    if (q[0] > box.x1) t = Math.min(t, (box.x1 - p[0]) / d[0]);
+    if (q[0] < box.x0) t = Math.min(t, (box.x0 - p[0]) / d[0]);
+    if (q[1] > box.y1) t = Math.min(t, (box.y1 - p[1]) / d[1]);
+    if (q[1] < box.y0) t = Math.min(t, (box.y0 - p[1]) / d[1]);
+    const tip = [p[0] + t * d[0], p[1] + t * d[1]];
+    let ux = d[0] * V.sx, uy = d[1] * V.sy;
+    const len = Math.hypot(ux, uy);
+    if (!len) return null;
+    ux /= len; uy /= len;
+    const Lp = sizePx, Hp = (sizePx * CFG.halfPx) / CFG.lenPx;
+    const arm = (sg) => [tip[0] + (-Lp * ux - sg * Hp * uy) / V.sx, tip[1] + (-Lp * uy + sg * Hp * ux) / V.sy];
+    return { tip, a: arm(1), b: arm(-1) };
+  }
+
+  // ---------- settings, structure and drawing ----------
+  const cache = new Map();          // curve id -> {arrows, dots}
+  let cachePath = location.pathname;
+  let pendingRebuild = false;
+  const menuOpen = () => !!document.querySelector('.dcg-expressions-options-menu');
+
+  function rebuild(enabled) {
+    const st = Calc.getState();
+    const keep = st.expressions.list.filter((e) => !isOurs(e));
+    const ours = [
+      // a "secret" folder is left out of the expression list, but its contents still draw
+      { type: 'folder', id: FOLDER, title: 'Arrows & end dots (add-on)', collapsed: true, secret: hideFolder() },
+      { type: 'text', id: NOTE, folderId: FOLDER, text: NOTE_TEXT },
+    ];
+    for (const en of enabled) {
+      const n = idsFor(en.id), color = en.expr.color || '#000000';
+      ours.push(
+        { type: 'expression', id: n.x, folderId: FOLDER, color, latex: `${n.v}=\\left[\\right]`, hidden: true, label: encode(en.settings) },
+        { type: 'expression', id: n.a, folderId: FOLDER, color, latex: '' },
+        { type: 'expression', id: n.c, folderId: FOLDER, color, latex: '' },
+        { type: 'expression', id: n.o, folderId: FOLDER, color, latex: '' },
+      );
+    }
+    st.expressions.list = keep.concat(enabled.length ? ours : []);
+    quiet(() => Calc.setState(st, { allowUndo: true }));
+    generation++;
+  }
+
+  function outputsFor(r) {
+    const n = idsFor(r.en.id), e = r.en.expr;
+    const lw = parseFloat(e.lineWidth) || CFG.defaultLW;
+    const ds = r.en.settings.dotSize;
+    const ps = ds ? fmt(ds) : lw > CFG.defaultLW ? fmt(autoDot(lw)) : '';
+    const color = e.color || '#000000', op = e.lineOpacity || '';
+    const A = r.arrows;
+    const poly = A.length
+      ? `\\operatorname{polygon}\\left(${list(A.map((q) => pt(q.a)))},${list(A.map((q) => pt(q.tip)))},${list(A.map((q) => pt(q.b)))},${list(A.map((q) => pt(q.tip)))}\\right)`
+      : '';
+    return [
+      { id: n.x, label: encode(r.en.settings) },
+      { id: n.a, latex: poly, color, lineStyle: 'SOLID', lineWidth: e.lineWidth || '', lineOpacity: op, fillOpacity: '0' },
+      { id: n.c, latex: r.closed.length ? list(r.closed.map(pt)) : '', color, pointStyle: 'POINT', pointSize: ps, pointOpacity: op, dragMode: 'NONE' },
+      { id: n.o, latex: r.open.length ? list(r.open.map(pt)) : '', color, pointStyle: 'OPEN', pointSize: ps, pointOpacity: op, dragMode: 'NONE' },
+    ];
+  }
+
+  async function update() {
+    if (location.pathname !== cachePath) { cache.clear(); cachePath = location.pathname; }
+    let st = Calc.getState().expressions.list;
+    // settings saved in the graph
+    for (const e of st) {
+      if (isOurs(e) && String(e.id).startsWith(P + 'x_') && e.label) {
+        const id = String(e.id).slice(P.length + 2);
+        if (!cache.has(id)) cache.set(id, decode(e.label));
+      }
+    }
+    const byId = new Map(st.filter((e) => !isOurs(e)).map((e) => [String(e.id), e]));
+    const enabled = [...cache]
+      .filter(([id, s]) => active(s) && byId.has(id) && byId.get(id).type === 'expression')
+      .map(([id, s]) => ({ id, settings: s, expr: byId.get(id) }));
+
+    const expected = enabled.length ? [FOLDER, NOTE, ...enabled.flatMap((en) => { const n = idsFor(en.id); return [n.x, n.a, n.c, n.o]; })] : [];
+    const ours = st.filter(isOurs);
+    const ok = ours.length === expected.length &&
+      ours.every((e, j) => e.id === expected[j] &&
+        (e.id === FOLDER ? !!e.secret === hideFolder() : e.folderId === FOLDER));
+    if (!ok) {
+      if (menuOpen()) { pendingRebuild = true; return; }   // setState would close the menu
+      rebuild(enabled);
+      await sleep(50);
+      st = Calc.getState().expressions.list;
+    }
+    if (!enabled.length) return;
+
+    const gp = Calc.graphpaperBounds;
+    const { left: L, right: R, bottom: B, top: T } = gp.mathCoordinates;
+    const V = { L, R, B, T, sx: gp.pixelCoordinates.width / (R - L), sy: gp.pixelCoordinates.height / (T - B) };
+    const results = await Promise.all(enabled.map((en) => computeCurve(en, V).catch((err) => {
+      console.error('[desmos arrows]', err);
+      return { en, arrows: [], closed: [], open: [] };
+    })));
+
+    const cur = new Map(Calc.getState().expressions.list.filter(isOurs).map((e) => [String(e.id), e]));
+    const changed = [{ id: NOTE, type: 'text', text: NOTE_TEXT }, ...results.flatMap(outputsFor)].filter((u) => {
+      const c = cur.get(u.id);
+      return !c || Object.keys(u).some((key) => String(c[key] ?? '') !== String(u[key] ?? ''));
+    });
+    if (changed.length) quiet(() => Calc.setExpressions(changed));
+  }
+
+  // ---------- scheduling ----------
+  let lastSig = '', timer = null, busy = false, again = false;
+  function signature() {
+    const g = Calc.graphpaperBounds.mathCoordinates;
+    const all = Calc.getExpressions();
+    const ex = all.filter((e) => !isOurs(e)).map((e) =>
+      [e.id, e.type, e.latex, e.color, e.hidden, e.lineWidth, e.lineOpacity, e.parametricDomain, e.polarDomain]);
+    return JSON.stringify([g.left, g.right, g.bottom, g.top, ex, all.filter(isOurs).map((e) => e.id), [...cache], location.pathname, hideFolder()]);
+  }
+  async function kick() {
+    if (busy) { again = true; return; }
+    busy = true;
+    try { do { again = false; await update(); } while (again); }
+    catch (err) { console.error('[desmos arrows]', err); }
+    finally { busy = false; }
+  }
+  // Throttle rather than debounce: while you pan or drag a slider the arrows keep up, redrawing
+  // at most once per delay (each redraw reads the latest state, so the final view is always drawn).
+  function redrawDelay() {
+    const v = parseFloat(document.documentElement.dataset.arwDelay);
+    return isFinite(v) && v >= 0 ? v : CFG.debounceMs;
+  }
+  function schedule() {
+    if (timer) return;
+    timer = setTimeout(() => {
+      timer = null;
+      const s = signature();
+      if (s === lastSig) return;
+      lastSig = s;
+      kick();
+    }, redrawDelay());
+  }
+  function refresh() { lastSig = ''; schedule(); }
+
+  // ---------- style-menu controls ----------
+  const SVG = (body) => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  const ARCH = '<path d="M4.5 20 C 8 2, 16 2, 19.5 20"/>';
+  const END_HEADS = '<path d="M2.8 15.5 L4.5 20 L7.8 16.5"/><path d="M16.2 16.5 L19.5 20 L21.2 15.5"/>';
+  const ICONS = {
+    none: SVG(ARCH),
+    ends: SVG(ARCH + END_HEADS),
+    all: SVG('<path d="M2 3.5 H22" stroke-width="1" stroke-dasharray="1.5 2"/>' +
+      '<path d="M4.5 20 C 6 11, 7.5 7, 9.5 4.5"/><path d="M14.5 4.5 C 16.5 7, 18 11, 19.5 20"/>' +
+      '<path d="M5.6 5.6 L9.5 4.5 L8.4 8.4"/><path d="M18.4 5.6 L14.5 4.5 L15.6 8.4"/>' + END_HEADS),
+    dots: SVG('<path d="M6 18 L18 6"/><circle cx="5" cy="19" r="2.6" fill="currentColor"/><circle cx="19" cy="5" r="2.6" fill="white"/>'),
+  };
+  const TITLES = {
+    none: 'No arrows (default)',
+    ends: 'Arrows at the ends: where the graph leaves the screen for good (ends of a branch, asymptotes)',
+    all: 'Arrows everywhere the graph leaves the screen',
+    dots: 'End dots: closed if the end point is included, open if not (off by default)',
+  };
+
+  function injectStyles() {
+    if (document.getElementById('arw-styles-v3')) return;
+    const css = document.createElement('style');
+    css.id = 'arw-styles-v3';
+    css.textContent = `
+      .arw-controls { display: flex; gap: 6px; margin-top: 6px; justify-content: flex-end; }
+      .arw-controls .dcg-segmented-control-btn { cursor: pointer; }
+      .arw-controls .dcg-segmented-control-interior { display: flex; align-items: center; justify-content: center; height: 100%; }
+      .arw-controls svg { display: block; }
+      .arw-size-row { display: flex; align-items: center; height: 26px; }
+      .arw-size-row.arw-off { opacity: 0.45; }
+      .arw-size-row .arw-size-icon { width: 18px; display: flex; align-items: center; color: rgb(148, 148, 148); }
+      .arw-size-row input {
+        width: 40px; border: none; border-bottom: 1px solid #ccc; outline: none; background: transparent;
+        font: 14.44px Symbola, "Times New Roman", serif; color: #000; padding: 1px 2px;
+      }
+      .arw-size-row input:focus { border-bottom-color: #2f72dc; }
+      .arw-size-row input::placeholder { color: rgba(0, 0, 0, 0.47); }`;
+    document.head.appendChild(css);
+  }
+
+  function settingsOf(id) { return cache.get(String(id)) || { ...CFG.defaults }; }
+
+  function button(key, role) {
+    const b = document.createElement('div');
+    b.className = 'dcg-segmented-control-btn dcg-do-not-blur';
+    b.setAttribute('role', role);
+    b.setAttribute('aria-label', TITLES[key]);
+    b.title = TITLES[key];
+    b.dataset.key = key;
+    b.innerHTML = `<div class="dcg-segmented-control-interior dcg-do-not-blur">${ICONS[key]}</div>`;
+    return b;
+  }
+
+  function buildControls(id) {
+    const wrap = document.createElement('div');
+    wrap.className = 'arw-controls arw-owned dcg-do-not-blur';
+    wrap.dataset.id = String(id);
+    const seg = document.createElement('div');
+    seg.className = 'dcg-segmented-control-container dcg-theme-mini dcg-do-not-blur';
+    seg.setAttribute('role', 'radiogroup');
+    seg.setAttribute('aria-label', 'Arrows');
+    for (const k of ['none', 'ends', 'all']) seg.appendChild(button(k, 'radio'));
+    const dseg = document.createElement('div');
+    dseg.className = 'dcg-segmented-control-container dcg-theme-mini dcg-do-not-blur';
+    dseg.appendChild(button('dots', 'checkbox'));
+    wrap.append(seg, dseg);
+    wrap.addEventListener('click', (ev) => {
+      const b = ev.target.closest('.dcg-segmented-control-btn');
+      if (!b) return;
+      ev.stopPropagation();
+      const s = { ...settingsOf(id) };
+      if (b.dataset.key === 'dots') s.dots = !s.dots; else s.arrows = b.dataset.key;
+      cache.set(String(id), s);
+      syncControls(wrap);
+      document.querySelectorAll('.arw-size-row').forEach(syncSizeRow);
+      refresh();
+    });
+    syncControls(wrap);
+    return wrap;
+  }
+
+  function syncControls(wrap) {
+    const s = settingsOf(wrap.dataset.id);
+    wrap.querySelectorAll('.dcg-segmented-control-btn').forEach((b) => {
+      const on = b.dataset.key === 'dots' ? s.dots : s.arrows === b.dataset.key;
+      if (b.classList.contains('dcg-selected') !== on) b.classList.toggle('dcg-selected', on);
+      if (b.getAttribute('aria-checked') !== String(on)) b.setAttribute('aria-checked', String(on));
+    });
+  }
+
+  // ---------- size inputs (under the line width) ----------
+  const SIZE_ICONS = {
+    arrowSize: '<svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11 L11 3"/><path d="M5 3 H11 V9"/></svg>',
+    dotSize: '<svg viewBox="0 0 14 14" width="13" height="13"><circle cx="4" cy="10" r="2" fill="currentColor"/><circle cx="9.5" cy="5" r="3.6" fill="currentColor"/></svg>',
+  };
+  const SIZE_TITLES = {
+    arrowSize: 'Arrow size (px). Leave blank to scale with the line width.',
+    dotSize: 'End-dot size. Leave blank to scale with the line width.',
+  };
+
+  function curveLW(id) {
+    const e = Calc.getExpressions().find((x) => String(x.id) === String(id));
+    return (e && parseFloat(e.lineWidth)) || CFG.defaultLW;
+  }
+
+  function buildSizeRow(id, key) {
+    const row = document.createElement('div');
+    row.className = 'dcg-iconed-mathquill-row arw-size-row arw-owned dcg-do-not-blur';
+    row.dataset.id = String(id);
+    row.dataset.key = key;
+    row.title = SIZE_TITLES[key];
+    row.innerHTML = `<span class="arw-size-icon">${SIZE_ICONS[key]}</span>`;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.inputMode = 'decimal';
+    input.className = 'dcg-do-not-blur';
+    input.setAttribute('aria-label', SIZE_TITLES[key]);
+    row.appendChild(input);
+    let t = null;
+    const commit = () => {
+      clearTimeout(t);
+      const v = parseFloat(input.value);
+      const s = { ...settingsOf(id) };
+      s[key] = isFinite(v) && v > 0 ? Math.min(v, 200) : null;
+      if (s[key] === settingsOf(id)[key]) return;
+      cache.set(String(id), s);
+      refresh();
+    };
+    // keep Desmos's keyboard handling out of this box
+    ['keydown', 'keypress', 'keyup', 'paste', 'copy', 'cut'].forEach((ev) =>
+      input.addEventListener(ev, (e) => {
+        e.stopPropagation();
+        if (ev === 'keydown' && e.key === 'Enter') { commit(); input.blur(); }
+      }));
+    input.addEventListener('input', (e) => { e.stopPropagation(); clearTimeout(t); t = setTimeout(commit, 400); });
+    input.addEventListener('change', commit);
+    ['pointerdown', 'mousedown', 'touchstart'].forEach((ev) => input.addEventListener(ev, (e) => e.stopPropagation()));
+    syncSizeRow(row);
+    return row;
+  }
+
+  function syncSizeRow(row) {
+    const s = settingsOf(row.dataset.id), key = row.dataset.key;
+    const input = row.querySelector('input');
+    const lw = curveLW(row.dataset.id);
+    const auto = key === 'arrowSize' ? autoArrow(lw) : autoDot(lw);
+    const ph = String(Math.round(auto * 10) / 10);
+    if (input.placeholder !== ph) input.placeholder = ph;
+    if (document.activeElement !== input) {
+      const v = s[key] ? String(s[key]) : '';
+      if (input.value !== v) input.value = v;
+    }
+    const off = key === 'arrowSize' ? s.arrows === 'none' : !s.dots;
+    if (row.classList.contains('arw-off') !== off) row.classList.toggle('arw-off', off);
+  }
+
+  function injectMenu() {
+    const menu = document.querySelector('.dcg-expressions-options-menu');
+    if (!menu) {
+      if (pendingRebuild) { pendingRebuild = false; refresh(); }
+      return;
+    }
+    const c = Calc.controller;
+    const om = c && typeof c.getOpenItemMenu === 'function' ? c.getOpenItemMenu() : null;
+    const id = om && om.type === 'expression' ? om.id : Calc.selectedExpressionId;
+    if (id == null) return;
+    const owned = [...menu.querySelectorAll('.arw-owned')];
+    if (owned.length === 3 && owned.every((el) => el.dataset.id === String(id))) {
+      owned.forEach((el) => (el.classList.contains('arw-controls') ? syncControls(el) : syncSizeRow(el)));
+      return;
+    }
+    owned.forEach((el) => el.remove());
+    const expr = Calc.getExpressions().find((e) => String(e.id) === String(id));
+    if (!expr || isOurs(expr) || !parseCurve(expr)) return;
+    const styleSeg = menu.querySelector('.dcg-line-segmented-option');
+    const right = styleSeg && styleSeg.closest('.dcg-options-right-side');
+    const width = menu.querySelector('.dcg-line-thickness-row');
+    if (!right || !width) return;
+    right.appendChild(buildControls(id));
+    width.after(buildSizeRow(id, 'arrowSize'), buildSizeRow(id, 'dotSize'));
+  }
+
+  // ---------- start ----------
+  function start() {
+    injectStyles();
+    Calc.observe('graphpaperBounds.arwDots', schedule);
+    Calc.observeEvent('change.arwDots', schedule);
+    new MutationObserver(refresh).observe(document.documentElement, {
+      attributes: true, attributeFilter: ['data-arw-hide-folder'],
+    });
+    let raf = 0;
+    new MutationObserver(() => {
+      if (!raf) raf = requestAnimationFrame(() => { raf = 0; injectMenu(); });
+    }).observe(document.body, { childList: true, subtree: true });
+    schedule();
+  }
+
+  window.desmosArrows = {
+    CFG,
+    refresh,
+    settings: cache,
+    set(id, s) { cache.set(String(id), { ...CFG.defaults, ...s }); refresh(); },
+  };
+
+  (function wait() {
+    if (typeof Calc !== 'undefined' && Calc.graphpaperBounds && Calc.controller) start();
+    else setTimeout(wait, 500);
+  })();
+})();
