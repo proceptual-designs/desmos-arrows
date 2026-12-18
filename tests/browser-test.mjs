@@ -136,15 +136,19 @@ try {
     Calc.setMathBounds({ left: -10, right: 10, bottom: -5, top: 8 });
     Calc.setExpression({ id: 'h1', latex: 'y=\\frac{x^{2}-e^{2}}{x-e}' });
     Calc.setExpression({ id: 'h2', latex: 'y=\\frac{\\sin\\left(x-\\ln2\\right)}{x-\\ln2}' });
+    // hidden denominators: cot's sin, and one inside a function defined in another expression
+    Calc.setExpression({ id: 'h3', latex: 'y=\\left(x+e\\right)\\cot\\left(x+e\\right)' });
+    Calc.setExpression({ id: 'h4d', latex: 'g\\left(t\\right)=\\frac{t^{2}-1}{t-1}' });
+    Calc.setExpression({ id: 'h4', latex: 'y=g\\left(x-\\ln5\\right)' });
     await sleep(500);
-    desmosArrows.set('h1', { dots: true });
-    desmosArrows.set('h2', { dots: true });
-    await sleep(4000);
-    const r = { e: pts(lat('arw_o_h1')), l: pts(lat('arw_o_h2')) };
-    Calc.removeExpression({ id: 'h1' }); Calc.removeExpression({ id: 'h2' });
+    for (const id of ['h1', 'h2', 'h3', 'h4']) desmosArrows.set(id, { dots: true });
+    await sleep(4500);
+    const r = { e: pts(lat('arw_o_h1')), l: pts(lat('arw_o_h2')), c: pts(lat('arw_o_h3')), g: pts(lat('arw_o_h4')) };
+    for (const id of ['h1', 'h2', 'h3', 'h4', 'h4d']) Calc.removeExpression({ id });
     return r;
   });
   check('holes at zeros of a denominator: (e, 2e) and (ln 2, 1)', dh.e === '2.7183,5.4366' && dh.l === '0.6931,1', `${dh.e} / ${dh.l}`);
+  check('holes from cot and from a function defined elsewhere', dh.c === '-2.7183,1' && dh.g === '2.6094,2', `${dh.c} / ${dh.g}`);
 
   // a square wave with Ends: Desmos draws no line across its jumps, so they get no arrows; only
   // the left end, where y = 0 leaves the screen, gets one. And an end at 7π/6 is tested at

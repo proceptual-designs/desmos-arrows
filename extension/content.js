@@ -362,8 +362,12 @@
     return out;
   }
 
-  // the denominators of \\frac{…}{…} in a curve's LaTeX that contain its variable: where one is
-  // zero, the curve may have a hole
+  // The expressions in a curve's LaTeX that make it undefined where they are zero, and that
+  // contain its variable: where one is zero, the curve may have a hole.
+  //  - the denominator of each \\frac{…}{…}
+  //  - the base of a negative power, x^{-1} or (…)^{-2}
+  //  - the hidden denominators of tan and sec (cos) and cot and csc (sin)
+  //  - the same inside functions defined in other expressions, f(x) = …, with the argument put in
   function group(str, i) {   // the {…} group starting at str[i]: [content, index after it]
     if (str[i] !== '{') return null;
     for (let j = i, depth = 0; j < str.length; j++) {
@@ -372,13 +376,52 @@
     }
     return null;
   }
-  function denominators(latex, v) {
-    const out = new Set(), has = new RegExp(`(^|[^A-Za-z\\\\])${v}([^A-Za-z]|$)`);
+  function paren(str, i) {   // the \\left( … \\right) starting at str[i]: [content, index after it]
+    if (!str.startsWith('\\left(', i)) return null;
+    for (let j = i + 6, depth = 1; j < str.length; j++) {
+      if (str.startsWith('\\left', j)) { depth++; j += 4; }
+      else if (str.startsWith('\\right', j) && --depth === 0) return [str.slice(i + 6, j), j + 7];
+    }
+    return null;
+  }
+  const uses = (v) => new RegExp(`(^|[^A-Za-z\\\\])${v}([^A-Za-z]|$)`);
+  function functionDefs() {   // name -> { param, body } for every f(t) = … in the graph
+    const defs = new Map();
+    for (const e of Calc.getExpressions()) {
+      const m = e.type === 'expression' && e.latex && /^([A-Za-z](?:_\{?[A-Za-z0-9]+\}?)?)\\left\(([A-Za-z])\\right\)=([\s\S]+)$/.exec(e.latex.trim());
+      if (m) defs.set(m[1], { param: m[2], body: m[3] });
+    }
+    return defs;
+  }
+  function denominators(latex, v, defs = functionDefs(), depth = 0) {
+    const out = new Set(), has = uses(v);
+    const add = (d) => { if (d && has.test(d)) out.add(d); };
     for (let i = latex.indexOf('\\frac'); i >= 0; i = latex.indexOf('\\frac', i + 5)) {
       const top = group(latex, i + 5), bottom = top && group(latex, top[1]);
-      if (bottom && has.test(bottom[0])) out.add(bottom[0]);
+      if (bottom) add(bottom[0]);
     }
-    return [...out].slice(0, 4);
+    for (let i = latex.indexOf('\\left('); i >= 0; i = latex.indexOf('\\left(', i + 6)) {
+      const p = paren(latex, i);
+      if (p && latex.startsWith('^{-', p[1])) add(`\\left(${p[0]}\\right)`);
+    }
+    for (const m of latex.matchAll(new RegExp(`(^|[^A-Za-z\\\\])${v}\\^\\{-`, 'g'))) add(v);
+    for (const m of latex.matchAll(/\\(tan|sec|cot|csc)(?=\\left\()/g)) {
+      const p = paren(latex, m.index + m[0].length);
+      if (p) add(`\\${m[1] === 'tan' || m[1] === 'sec' ? 'cos' : 'sin'}\\left(${p[0]}\\right)`);
+    }
+    if (depth < 2) {
+      for (const [name, f] of defs) {
+        const esc = name.replace(/[\\{}^$.*+?()[\]|]/g, '\\$&');
+        for (const m of latex.matchAll(new RegExp(`(^|[^A-Za-z\\\\])${esc}(?=\\\\left\\()`, 'g'))) {
+          const p = paren(latex, m.index + m[0].length);
+          if (!p) continue;
+          // the definition's own trouble spots, with the call's argument in place of its parameter
+          const body = f.body.replace(new RegExp(`(^|[^A-Za-z\\\\])${f.param}(?![A-Za-z])`, 'g'), `$1\\left(${p[0]}\\right)`);
+          for (const d of denominators(body, v, defs, depth + 1)) add(d);
+        }
+      }
+    }
+    return [...out].slice(0, 6);
   }
   // the 2m + 1 doubles nearest c (c itself and m either side)
   const F64 = new Float64Array(1), I64 = new BigInt64Array(F64.buffer);
@@ -598,15 +641,21 @@
       if (ok && C.d) {
         const rjobs = [];
         C.d.forEach((D, k) => {
+          const A = (i) => Math.abs(D[i]);
           for (let i = 0; i < N; i++) {
             if (D[i] === 0) cs.add(C.s[i]);
             else if (isFinite(D[i]) && isFinite(D[i + 1]) && D[i] * D[i + 1] < 0)
-              rjobs.push(rootJob(k, C.s[i], C.s[i + 1], Math.max(Math.abs(D[i]), Math.abs(D[i + 1]))));
+              rjobs.push(rootJob(k, C.s[i], C.s[i + 1], Math.max(A(i), A(i + 1)), 'sign'));
+            // touching zero without changing sign, like (x - e)²: a dip in |D| much deeper than a
+            // smooth minimum such as x² + 1's
+            else if (i > 0 && [D[i - 1], D[i], D[i + 1]].every(isFinite) && D[i - 1] * D[i + 1] > 0 &&
+                     A(i) <= A(i - 1) && A(i) < A(i + 1) && A(i) < 0.5 * Math.max(A(i - 1), A(i + 1)))
+              rjobs.push(rootJob(k, C.s[i - 1], C.s[i + 1], Math.max(A(i - 1), A(i + 1)), 'min'));
           }
         });
         if (rjobs.length <= CFG.maxRoots) ok = await runJobs(slot, rjobs);
       }
-      function rootJob(k, lo, hi, scale) {
+      function rootJob(k, lo, hi, scale, mode) {
         let round = 0, stage = 'narrow', est = 0, tries = [];
         return {
           done: false,
@@ -617,6 +666,19 @@
             const z = s.findIndex((_, q) => D[q] === 0);
             if (z >= 0) { cs.add(s[z]); this.done = true; return; }
             if (stage === 'exact') { cs.add(est); inexact.add(est); this.done = true; return; }
+            if (mode === 'min') {
+              let j = -1;
+              for (let q = 0; q < s.length; q++) if (isFinite(D[q]) && (j < 0 || Math.abs(D[q]) < Math.abs(D[j]))) j = q;
+              if (j < 0) { this.done = true; return; }
+              lo = s[Math.max(0, j - 1)]; hi = s[Math.min(s.length - 1, j + 1)];
+              if (++round < 4 && hi - lo > 1e-7 * Math.max(Math.abs(lo), Math.abs(hi), (b - a) * 1e-6)) return;
+              if (Math.abs(D[j]) > 1e-6 * scale) { this.done = true; return; }   // a minimum above zero
+              est = s[j];
+              tries = doublesAround(est, 64);
+              if (Math.abs(est) < (b - a) * 1e-9) tries.push(0);
+              stage = 'exact';
+              return;
+            }
             let j = -1;
             for (let q = 0; q + 1 < s.length; q++) if (isFinite(D[q]) && isFinite(D[q + 1]) && D[q] * D[q + 1] < 0) { j = q; break; }
             if (j < 0) { this.done = true; return; }
