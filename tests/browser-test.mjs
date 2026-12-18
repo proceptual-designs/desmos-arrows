@@ -150,6 +150,37 @@ try {
   check('holes at zeros of a denominator: (e, 2e) and (ln 2, 1)', dh.e === '2.7183,5.4366' && dh.l === '0.6931,1', `${dh.e} / ${dh.l}`);
   check('holes from cot and from a function defined elsewhere', dh.c === '-2.7183,1' && dh.g === '2.6094,2', `${dh.c} / ${dh.g}`);
 
+  // logs (0·ln 0 is undefined in Desmos), a function of two variables, and parametric and polar curves
+  const lp = await page.evaluate(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const lat = (id) => (Calc.getState().expressions.list.find((e) => e.id === id) || {}).latex || '';
+    const pts = (s) => [...s.matchAll(/\\left\((-?[\d.]+),(-?[\d.]+)\\right\)/g)].map((m) => `${+(+m[1]).toFixed(4)},${+(+m[2]).toFixed(4)}`).sort().join(' ');
+    Calc.setMathBounds({ left: -10, right: 10, bottom: -8, top: 8 });
+    const E = {
+      l1: { latex: 'y=\\left(x-e\\right)\\ln\\left(\\left|x-e\\right|\\right)+3' },
+      l2: { latex: 'y=\\left(x-e\\right)\\ln\\left(x-e\\right)+2' },
+      m1: { latex: 'y=h\\left(x,\\ln7\\right)-2' },
+      p1: { latex: '\\left(t,\\frac{\\sin\\left(t-e\\right)}{t-e}+5\\right)', parametricDomain: { min: '-8', max: '8' } },
+      p2: { latex: '\\left(t+0.5,\\operatorname{floor}\\left(t\\right)-3\\right)', parametricDomain: { min: '-2.5', max: '2.5' } },
+      p3: { latex: 'r=\\frac{\\sin\\left(\\theta-1\\right)}{\\theta-1}+2' },
+    };
+    Calc.setExpression({ id: 'm1d', latex: 'h\\left(a,b\\right)=\\frac{\\sin\\left(a-b\\right)}{a-b}' });
+    for (const [id, e] of Object.entries(E)) Calc.setExpression({ id, ...e });
+    await sleep(500);
+    for (const id of Object.keys(E)) desmosArrows.set(id, { dots: true });
+    await sleep(5000);
+    const r = {};
+    for (const id of Object.keys(E)) r[id] = { o: pts(lat('arw_o_' + id)), c: pts(lat('arw_c_' + id)) };
+    for (const id of [...Object.keys(E), 'm1d']) Calc.removeExpression({ id });
+    return r;
+  });
+  check('holes from logs: (x−e) ln|x−e| at e, and an open end for (x−e) ln(x−e)',
+    lp.l1.o === '2.7183,3' && !lp.l1.c && lp.l2.o === '2.7183,2' && !lp.l2.c, JSON.stringify([lp.l1, lp.l2]));
+  check('a hole inside a function of two variables', lp.m1.o === '1.9459,-1', lp.m1.o);
+  check('parametric curves get holes and jumps', lp.p1.o === '2.7183,6' && lp.p2.o === '-0.5,-5 -1.5,-6 0.5,-4 1.5,-3 2.5,-2' &&
+    lp.p2.c === '-0.5,-4 -1.5,-5 -2,-6 0.5,-3 1.5,-2 2.5,-1 3,-1', JSON.stringify([lp.p1, lp.p2]));
+  check('a polar curve gets its hole', lp.p3.o === '1.6209,2.5244', lp.p3.o);
+
   // a square wave with Ends: Desmos draws no line across its jumps, so they get no arrows; only
   // the left end, where y = 0 leaves the screen, gets one. And an end at 7π/6 is tested at
   // exactly Desmos's value of 7π/6, so "x ≤ 7π/6" gets a closed dot.

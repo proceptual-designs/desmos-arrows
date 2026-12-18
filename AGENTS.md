@@ -15,7 +15,7 @@ per-curve arrowheads and open/closed end dots to graphs in desmos.com/calculator
 extension/            everything that ships; this folder is the extension and the zip's contents
   manifest.json       one manifest for both browsers
   bridge.js           isolated-world content script: reads settings from storage, passes them on
-  content.js          main-world content script: all the logic (about 830 lines, one IIFE)
+  content.js          main-world content script: all the logic (about 1300 lines, one IIFE)
   popup.html/.js      toolbar popup: hide the folder, mark jumps and holes, redraw delay
   icons/              16, 32, 48, 128 px
 tests/browser-test.mjs  end-to-end test in real Chrome and Firefox (Puppeteer)
@@ -90,19 +90,26 @@ skipped.
     can be one unit in the last place away from Desmos's own value, on the wrong side of the end.
   - A single undefined sample between defined ones is a hole, not a domain end; it goes to the
     hole check below.
-- **Jumps, holes and single points** (`y = f(x)`, `x = g(y)`, `f(x) = …` and bare expressions in
-  x, when end dots are on and the popup's "Mark jumps and holes" is on):
+- **Jumps, holes and single points** (every kind of curve, when end dots are on and the popup's
+  "Mark jumps and holes" is on). Distances are measured in pixels: for `y = f(x)` and `x = g(y)`
+  only in the function's value, for parametric and polar curves between points (`gap`).
+  Parametric and polar curves are only checked strictly inside their domain, because the helper
+  evaluates past its ends.
   - Jumps: a sample step much bigger than its neighbours (`jumpPx`) is bisected; if the gap
     doesn't shrink, it is a jump, and its position is snapped as above. With more than `maxJumps`
     in view, no jumps are marked (rather than only the first ones).
   - Holes can't be seen in the samples, so the curve is also evaluated at "nice" numbers in view
     (`niceNumbers`: fractions with small denominators, decimals on the view's own scale, square
     roots and fractions of π; about `nicePts` of them), and at the numbers in its conditions.
-  - And where a denominator is zero. `denominators` collects, among the parts that contain the
-    variable: each `\frac` denominator, the base of a negative power, the cos hidden in tan and
-    sec and the sin in cot and csc, and the same inside any function the curve calls that is
-    defined in another expression (`g(t) = …`, with the call's argument put in for t; two levels
-    deep). The slot gets a helper for each (`hd`), so Desmos evaluates them at the same points as
+  - And where a denominator or a log's argument is zero. `denominators` collects, among the
+    parts that contain the curve's variable (x, y, t or θ): each `\frac` denominator, the base
+    of a negative power, the argument of `ln`, `log` and `log_b` (unwrapped if it is `|u|`), the
+    cos hidden in tan and sec, the sin in cot and csc and the sinh in coth and csch, and the same
+    inside any function the curve calls that is defined in another expression (`g(t) = …` or
+    `h(a, b) = …`, subscripted parameters included, with the call's arguments put in; two levels
+    deep). They are evaluated whenever end dots are on, because their zeros are also exact
+    candidates for domain ends (the end of `(x − e) ln(x − e)` is at exactly e, and open), so the
+    zeros are found before the ends are. The slot gets a helper for each (`hd`), so Desmos evaluates them at the same points as
     the curve. In the coarse sample, a sign change, or a dip in |denominator| much deeper than a
     smooth minimum (for (x − e)², which touches zero), is narrowed down (`rootPts` a round). A
     sign change through infinity (the denominator's own asymptote) and a dip that stays above
@@ -117,10 +124,10 @@ skipped.
     the side c belongs to and an open dot on the other, and the branch is split for "Ends".
     Unsettled limits (asymptotes, log singularities, oscillation such as sin(1/x)) give no dots.
   - If this sampling times out, only the jump and hole dots are lost.
-  - Not covered: parametric and polar curves, and holes from other sources at numbers that
-    aren't "nice" (for example 0/0 from logs, roots or user-defined lists).
+  - Not covered: holes from other sources at numbers that aren't "nice" (for example from
+    user-defined lists, or a function written without parentheses around its argument).
   - Cost: about 7 × `nicePts` extra evaluations per redraw for each curve with dots on, the
-    denominators at every sample, and three more round trips when a denominator has a zero.
+    denominators and log arguments at every sample, and a few more round trips when one has a zero.
 
 All tuning constants are in `CFG` at the top of `content.js`, and are exposed in the console as
 `desmosArrows.CFG`.
@@ -211,11 +218,10 @@ see above; the options the Export Image dialog passes are not documented).
 
 ## Later
 
-- **More hole detection.** Holes are found at "nice" numbers and where a denominator (including
-  hidden ones and those in other functions' definitions) is zero. Still missed: undefined points
-  from other sources, such as `\ln` of something that touches zero, and functions with more than
-  one parameter or defined as `g(t)=…` with a subscripted parameter.
-- Jumps and holes on parametric and polar curves.
+- **More hole detection.** Holes are found at "nice" numbers and where a denominator or a log's
+  argument (including hidden ones and those in other functions' definitions) is zero. Still
+  missed: undefined points from other sources at numbers that aren't nice, such as functions
+  defined by lists or piecewise definitions with conditions in another variable.
 
 ## Rules for changes
 
@@ -256,7 +262,7 @@ node tests/browser-test.mjs chrome     # one browser
 The test starts the installed Chrome and Firefox headless, each with a new temporary profile, and
 loads the extension. In Chrome it uses Puppeteer's `enableExtensions`; in Firefox,
 `browser.installExtension`. It then opens desmos.com/calculator (so it needs a network connection)
-and checks 26 things in each browser:
+and checks 30 things in each browser:
 
 - the extension runs and its settings arrive
 - arrowheads for `y = 1/x` with Ends
@@ -267,6 +273,9 @@ and checks 26 things in each browser:
 - an open dot at the hole of the bare expression `tan(x)/x`, gone when "Mark jumps and holes" is off
 - open dots at holes where a denominator is zero, at e and ln 2, from cot, and inside a function
   defined in another expression
+- a hole from a log, (x − e) ln|x − e|, and an open end at e for (x − e) ln(x − e)
+- a hole inside a function of two variables
+- holes and jumps on a parametric curve, and a hole on a polar curve
 - new expressions get the same automatic colours with the add-on on as without
 - a square wave gets no arrows at its jumps, and an end at `x ≤ 7π/6` gets a closed dot
 - arrow tips exactly on the screen edge
