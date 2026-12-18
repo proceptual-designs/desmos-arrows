@@ -105,6 +105,50 @@ try {
     `closed ${jh.c7.join(' ')}; open ${jh.o7.join(' ')}`);
   check('holes: (x²-1)/(x-1) gets an open dot at (1, 2)', jh.c8.length === 0 && jh.o8.join(' ') === '1,2', `closed ${jh.c8.join(' ')}; open ${jh.o8.join(' ')}`);
 
+  // a bare expression gets its hole too, and "Mark jumps and holes" off (the attribute bridge.js
+  // sets from the popup) removes it again
+  const bare = await page.evaluate(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const open = () => {
+      const l = Calc.getState().expressions.list, lat = (l.find((e) => e.id === 'arw_o_t9') || {}).latex || '';
+      return [...lat.matchAll(/\\left\((-?[\d.]+),(-?[\d.]+)\\right\)/g)].map((m) => `${+(+m[1]).toFixed(3)},${+(+m[2]).toFixed(3)}`).join(' ');
+    };
+    Calc.setExpression({ id: 't9', latex: '\\frac{\\tan\\left(x\\right)}{x}' });
+    await sleep(500);
+    desmosArrows.set('t9', { dots: true });
+    await sleep(3000);
+    const on = open();
+    document.documentElement.dataset.arwJumps = '0';
+    await sleep(2500);
+    const off = open();
+    document.documentElement.dataset.arwJumps = '1';
+    Calc.removeExpression({ id: 't9' });
+    return { on, off };
+  });
+  check('bare expression tan(x)/x gets an open dot at (0, 1)', bare.on === '0,1', bare.on);
+  check('"Mark jumps and holes" off removes it', bare.off === '', bare.off);
+
+  // rebuilding the add-on's folder must not reset Desmos's colour rotation for new expressions
+  const colours = await page.evaluate(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const run = async (withAddOn) => {
+      Calc.setExpression({ id: 'k1', latex: 'y=x^{2}+20' });
+      await sleep(300);
+      if (withAddOn) { desmosArrows.set('k1', { arrows: 'ends' }); await sleep(2000); }
+      for (const i of [2, 3, 4]) { Calc.setExpression({ id: 'k' + i, latex: `y=${i}x+20` }); await sleep(600); }
+      const c = Calc.getExpressions().filter((e) => /^k\d$/.test(e.id)).map((e) => e.color).join(' ');
+      for (const i of [1, 2, 3, 4]) Calc.removeExpression({ id: 'k' + i });
+      await sleep(1500);
+      return c;
+    };
+    const idx = Calc.controller.listModel.colorIdx;
+    const plain = await run(false);
+    Calc.controller.listModel.colorIdx = idx;
+    const added = await run(true);
+    return { plain, added };
+  });
+  check('new expressions get the same colours with the add-on on', colours.plain === colours.added, `${colours.plain} / ${colours.added}`);
+
   // arrow tips sit exactly on the screen edge, so the curve doesn't show beyond them
   const tip = await page.evaluate(async () => {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

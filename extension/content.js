@@ -55,6 +55,8 @@
     const v = document.documentElement.dataset.arwHideFolder;
     return v === undefined ? CFG.hideFolderDefault : v === '1';
   };
+  // "Mark jumps and holes" arrives as <html data-arw-jumps="1|0">; on unless switched off
+  const markJumps = () => document.documentElement.dataset.arwJumps !== '0';
   // automatic sizes follow the curve's line width
   const autoArrow = (lw) => CFG.lenPx * Math.max(0.6, Math.pow(lw / CFG.defaultLW, 0.75));
   const autoDot = (lw) => (lw > CFG.defaultLW ? (CFG.defaultPointSize * lw) / CFG.defaultLW : CFG.defaultPointSize);
@@ -129,7 +131,8 @@
     const bare = L.replace(/\\left\\\{[\s\S]*?\\right\\\}/g, '');
     if (/^\\left\(/.test(L) && /\\right\)$/.test(L) && /(^|[^A-Za-z\\])t([^A-Za-z]|$)/.test(L))
       return { kind: 'param', ex: L, dom: e.parametricDomain, def: CFG.paramDefault };
-    if (!/=|<|>|\\le|\\ge/.test(bare) && /(^|[^A-Za-z\\])x([^A-Za-z]|$)/.test(bare)) return { kind: 'fx', ex: L };
+    // a bare expression in x (but not an inequality; "\\le" must not match inside "\\left")
+    if (!/=|<|>|\\[lg]e(?![A-Za-z])|\\[lg]eq(?![A-Za-z])/.test(bare) && /(^|[^A-Za-z\\])x([^A-Za-z]|$)/.test(bare)) return { kind: 'fx', ex: L };
     return null;   // implicit curves, inequalities, points, etc.
   }
 
@@ -412,7 +415,7 @@
     crossings.sort((p, q) => p.key - q.key);
 
     // jumps, holes and single points inside the domain (y = f(x) and x = g(y), with end dots on)
-    if (st.dots && (curve.kind === 'fx' || curve.kind === 'fy')) {
+    if (st.dots && markJumps() && (curve.kind === 'fx' || curve.kind === 'fy')) {
       const isX = curve.kind === 'fx';
       const val = (x, y) => (isX ? y : x);                 // the function's value at a sample
       const P = (c, v) => (isX ? [c, v] : [v, c]);          // a point at parameter c with value v
@@ -596,7 +599,12 @@
       );
     }
     st.expressions.list = keep.concat(enabled.length ? ours : []);
+    // setState resets Desmos's place in its colour rotation, which picks the colour of the next
+    // expression you add; keep it (an internal field, so only if it is there)
+    const lm = Calc.controller && Calc.controller.listModel;
+    const colorIdx = lm && typeof lm.colorIdx === 'number' ? lm.colorIdx : null;
     quiet(() => Calc.setState(st, { allowUndo: true }));
+    if (colorIdx !== null && Calc.controller.listModel) Calc.controller.listModel.colorIdx = colorIdx;
     generation++;
   }
 
@@ -674,7 +682,7 @@
     const all = Calc.getExpressions();
     const ex = all.filter((e) => !isOurs(e)).map((e) =>
       [e.id, e.type, e.latex, e.color, e.hidden, e.lineWidth, e.lineOpacity, e.parametricDomain, e.polarDomain]);
-    return JSON.stringify([g.left, g.right, g.bottom, g.top, ex, all.filter(isOurs).map((e) => e.id), [...cache], location.pathname, hideFolder()]);
+    return JSON.stringify([g.left, g.right, g.bottom, g.top, ex, all.filter(isOurs).map((e) => e.id), [...cache], location.pathname, hideFolder(), markJumps()]);
   }
   function kick() {   // resolves when the graph is up to date
     if (running) { again = true; return running; }
@@ -974,7 +982,7 @@
     Calc.observe('graphpaperBounds.arwDots', schedule);
     Calc.observeEvent('change.arwDots', schedule);
     new MutationObserver(refresh).observe(document.documentElement, {
-      attributes: true, attributeFilter: ['data-arw-hide-folder'],
+      attributes: true, attributeFilter: ['data-arw-hide-folder', 'data-arw-jumps'],
     });
     let raf = 0;
     new MutationObserver(() => {

@@ -40,7 +40,7 @@ SETTINGS
 Click the toolbar icon to choose whether the folder of generated expressions is marked as a Desmos "secret" folder, and how often arrows and dots redraw while you pan or zoom.
 
 PRIVACY
-The extension collects no data. It only stores its two settings in your browser, and only runs on desmos.com/calculator.
+The extension collects no data. It only stores its three settings in your browser, and only runs on desmos.com/calculator.
 
 Free and open source (MIT): https://github.com/proceptual-designs/desmos-arrows
 
@@ -56,7 +56,7 @@ An independent project, not affiliated with or endorsed by Desmos Studio. Desmos
 | --- | --- | --- |
 | `screenshot-1-graph.png` | 1280×800 | Both stores. Caption: Arrows where curves leave the screen, and open or closed dots where they end. |
 | `screenshot-2-menu.png` | 1280×800 | Both stores. Caption: Turn arrows and dots on per curve, in its style menu. |
-| `screenshot-3-popup.png` | 1280×800 | Both stores. Caption: Two settings in the toolbar popup. |
+| `screenshot-3-popup.png` | 1280×800 | Both stores. Caption: Three settings in the toolbar popup. |
 | `promo-small-440x280.png` | 440×280 | Chrome only: small promo tile. |
 | `promo-marquee-1400x560.png` | 1400×560 | Chrome only: marquee promo tile. |
 | `../extension/icons/icon128.png` | 128×128 | Chrome: store icon. |
@@ -69,7 +69,7 @@ there.
 | File | Shows |
 | --- | --- |
 | `gallery/01-ends-vs-all.png` | Ends and All side by side |
-| `gallery/02-asymptotes.png` | Arrows on every arm of `3/(x²−4)` and `tan x` |
+| `gallery/02-asymptotes.png` | Arrows on every arm of `3/(x²−4)` and `tan(x)/x`, and the hole at (0, 1) |
 | `gallery/03-domain-ends.png` | Open and closed dots, including ends at −4/3 and 2π |
 | `gallery/04-jumps-and-holes.png` | Dots at jumps, a hole and a single point off the curve |
 | `gallery/05-curve-types.png` | `x = g(y)`, polar and parametric curves |
@@ -86,7 +86,7 @@ there.
 **Privacy practices**
 
 - Single purpose: Adds arrowheads and open or closed end dots to curves in the Desmos graphing calculator.
-- Permission justification, `storage`: Keeps the extension's two settings (whether to hide its folder, and the redraw delay) in browser storage.
+- Permission justification, `storage`: Keeps the extension's three settings (whether to hide its folder, whether to mark jumps and holes, and the redraw delay) in browser storage.
 - Host permission justification (the content scripts run on `https://www.desmos.com/calculator*`): The extension draws arrows and dots inside the Desmos calculator page, so it must run on that page. It runs on no other site.
 - Remote code: No, I am not using remote code.
 - Data usage: tick none of the data types. Tick all three certifications (no selling or transfer of user data, no use unrelated to the item's purpose, no use for creditworthiness or lending).

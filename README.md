@@ -36,8 +36,8 @@ Open a curve's style menu in desmos.com/calculator. Under the line style:
   - *Ends:* only where a branch of the graph leaves for good (the ends of a branch, asymptotes).
   - *All:* everywhere the graph leaves the screen.
 - **End dots:** on or off. Closed where the end point is included, open where it isn't. They also
-  mark jumps, missing points (holes) and single points that sit off the curve, for `y = f(x)` and
-  `x = g(y)` curves.
+  mark jumps, missing points (holes) and single points that sit off the curve, for `y = f(x)`,
+  `x = g(y)`, `f(x) = …` and bare expressions in x (this can be switched off in the popup).
 
 Under the line width:
 
@@ -53,6 +53,8 @@ Click the extension's icon in the toolbar.
 - **Hide the add-on's folder** (on by default): makes the folder a Desmos "secret" folder, so it
   is left out of the expression list. Arrows and dots still draw, and the folder stays hidden in
   saved graphs, even for people without the extension.
+- **Mark jumps and holes** (on by default): with end dots on, also put dots at jumps, missing
+  points and single points off the curve. Turn it off if redrawing a large graph becomes slow.
 - **Redraw delay** (default 50 ms): how often arrows and dots are redrawn while you pan, zoom or
   drag a slider. Raise it if a large graph becomes sluggish.
 
@@ -63,7 +65,7 @@ card in `chrome://extensions`, or **Reload** in Firefox's `about:debugging` page
 
 ## Privacy
 
-The extension only asks for storage (to keep its two settings) and collects no data. It runs
+The extension only asks for storage (to keep its three settings) and collects no data. It runs
 only on `www.desmos.com/calculator` pages.
 
 ## Development

@@ -89,10 +89,10 @@ try {
   const frame = await browser.newPage();
   await frame.setContent(`<!DOCTYPE html><html><body style="margin:0;width:1280px;height:800px;display:flex;align-items:center;justify-content:center;gap:72px;
     background:linear-gradient(135deg,#eef3f9,#dfe8f3);font:17px/1.5 system-ui,'Segoe UI',sans-serif;color:#223">
-    <div style="max-width:430px"><div style="font-size:30px;font-weight:600;margin-bottom:14px">Two settings</div>
-    <p style="margin:0 0 12px">Hide the add-on's folder from the expression list, and choose how often arrows and dots are redrawn while you pan, zoom or drag a slider.</p>
+    <div style="max-width:430px"><div style="font-size:30px;font-weight:600;margin-bottom:14px">Three settings</div>
+    <p style="margin:0 0 12px">Hide the add-on's folder from the expression list, choose whether jumps and holes get dots, and how often arrows and dots are redrawn while you pan, zoom or drag a slider.</p>
     <p style="margin:0;color:#556">Everything else is set per curve, in its style menu.</p></div>
-    <img src="data:image/png;base64,${popPng}" style="width:${popBox.w * 1.6}px;border-radius:10px;box-shadow:0 10px 36px rgba(20,40,80,.25)">
+    <img src="data:image/png;base64,${popPng}" style="width:${popBox.w * Math.min(1.6, 730 / popBox.h)}px;border-radius:10px;box-shadow:0 10px 36px rgba(20,40,80,.25)">
     </body></html>`);
   await frame.screenshot({ path: `${OUT}/screenshot-3-popup.png` });
 

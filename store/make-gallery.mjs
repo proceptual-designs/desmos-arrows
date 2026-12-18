@@ -28,10 +28,10 @@ const SCENES = [
   {
     name: '02-asymptotes',
     title: 'Asymptotes',
-    sub: 'Every arm that heads off towards an asymptote gets its own arrow.',
+    sub: 'Every arm that heads off towards an asymptote gets its own arrow. tan(x)/x also has a hole at (0, 1).',
     e: [
       ['a', 'y=\\frac{3}{x^{2}-4}', C.blue, { arrows: 'ends' }],
-      ['b', 'y=\\tan\\left(x\\right)', C.red, { arrows: 'ends' }],
+      ['b', '\\frac{\\tan\\left(x\\right)}{x}', C.red, { arrows: 'ends', dots: true }],
     ],
     bounds: [-7, 7, -5, 5],
   },

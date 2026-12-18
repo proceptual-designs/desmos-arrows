@@ -16,7 +16,7 @@ extension/            everything that ships; this folder is the extension and th
   manifest.json       one manifest for both browsers
   bridge.js           isolated-world content script: reads settings from storage, passes them on
   content.js          main-world content script: all the logic (about 830 lines, one IIFE)
-  popup.html/.js      toolbar popup: "Hide the add-on's folder" and "Redraw delay"
+  popup.html/.js      toolbar popup: hide the folder, mark jumps and holes, redraw delay
   icons/              16, 32, 48, 128 px
 tests/browser-test.mjs  end-to-end test in real Chrome and Firefox (Puppeteer)
 store/                store listing text and form answers (listing.md), images, and the scripts that make
@@ -35,8 +35,9 @@ cannot live at the repository root next to the tooling.
 
 - `content.js` runs with `"world": "MAIN"` because it needs the page's own `Calc` object (the
   Desmos calculator API). Main-world scripts have no access to extension APIs.
-- `bridge.js` runs in the isolated world, reads the two settings with `chrome.storage.sync`, and
-  passes them to the page as `data-arw-hide-folder` and `data-arw-delay` attributes on `<html>`.
+- `bridge.js` runs in the isolated world, reads the three settings with `chrome.storage.sync`, and
+  passes them to the page as `data-arw-hide-folder`, `data-arw-jumps` and `data-arw-delay`
+  attributes on `<html>`.
   It also listens for changes, so a toggle in the popup reaches open tabs immediately.
   `content.js` watches those attributes with a `MutationObserver`.
 - `"world": "MAIN"` sets the minimum browser versions (Chrome 111, Firefox 128). Firefox's
@@ -76,7 +77,8 @@ skipped.
   there: defined means a closed dot, undefined an open dot. Values Desmos must evaluate at
   exactly are sent at full precision (`num`), not `fmt`'s 12 decimals: rounded, an end at
   -4/3 or 2π lands just outside `x ≤ -4/3` and would get an open dot.
-- **Jumps, holes and single points** (`y = f(x)` and `x = g(y)` only, when end dots are on):
+- **Jumps, holes and single points** (`y = f(x)`, `x = g(y)`, `f(x) = …` and bare expressions in
+  x, when end dots are on and the popup's "Mark jumps and holes" is on):
   - Jumps: a sample step much bigger than its neighbours (`jumpPx`, at most `maxJumps`) is
     bisected; if the gap doesn't shrink, it is a jump, and its position is snapped as above.
   - Holes can't be seen in the samples, so the curve is also evaluated at "nice" numbers in view
@@ -117,6 +119,8 @@ All tuning constants are in `CFG` at the top of `content.js`, and are exposed in
 - **Undo:** every edit the extension makes goes through `quiet()`, which wraps it in Desmos's
   `controller.pushWithHistoryReplacement()` / `popWithHistoryReplacement()` so it never becomes
   an undo step. Ctrl+Z must only ever undo the user's own edits; `npm test` checks this.
+- **Colours:** Desmos gives each new expression the next colour in its rotation. `setState` would
+  restart the rotation, so `rebuild` puts it back afterwards.
 - **Structure vs content:** `update()` compares the expected list of `arw_` expressions (ids,
   order, folder membership, secret flag) with the graph. Only if they differ does it rebuild the
   structure with one `Calc.setState` (`rebuild`). Otherwise it changes only the expressions whose
@@ -164,12 +168,22 @@ breaks after a Desmos update, look here first:
   if missing, edits still work but would enter the undo history)
 - `Calc.controller.getOpenItemMenu()` (which curve's menu is open)
 - `Calc.expressionAnalysis` (skip curves with errors)
+- `Calc.controller.listModel.colorIdx` (Desmos's place in its colour rotation: `setState` resets
+  it, so `rebuild` restores it; if missing, new expressions may start the rotation again)
 - CSS classes: `.dcg-expressions-options-menu`, `.dcg-line-segmented-option`,
   `.dcg-options-right-side`, `.dcg-line-thickness-row`
 
 The public API parts used are `Calc.getState/setState`, `setExpression(s)`, `getExpressions`,
 `HelperExpression`, `graphpaperBounds`, `observe`, `observeEvent` and `asyncScreenshot` (wrapped,
 see above; the options the Export Image dialog passes are not documented).
+
+## Later
+
+- **Better hole detection.** Holes are only found at "nice" numbers (simple fractions, fractions
+  of π) at the current zoom, so a hole at, say, x = 0.73 is missed until you zoom in. Ideas: look
+  for removable singularities in the expression itself (a factor that cancels), or check points
+  where neighbouring samples disagree about the slope.
+- Jumps and holes on parametric and polar curves.
 
 ## Rules for changes
 
@@ -210,7 +224,7 @@ node tests/browser-test.mjs chrome     # one browser
 The test starts the installed Chrome and Firefox headless, each with a new temporary profile, and
 loads the extension. In Chrome it uses Puppeteer's `enableExtensions`; in Firefox,
 `browser.installExtension`. It then opens desmos.com/calculator (so it needs a network connection)
-and checks 19 things in each browser:
+and checks 22 things in each browser:
 
 - the extension runs and its settings arrive
 - arrowheads for `y = 1/x` with Ends
@@ -218,6 +232,8 @@ and checks 19 things in each browser:
 - the folder is secret and not in the expression list
 - ends at -4/3 and 2π get the right dots (closed for `≤`, open for `<`)
 - dots at the jumps of `floor(x)` and at the hole of `(x²−1)/(x−1)`
+- an open dot at the hole of the bare expression `tan(x)/x`, gone when "Mark jumps and holes" is off
+- new expressions get the same automatic colours with the add-on on as without
 - arrow tips exactly on the screen edge
 - an exported image gets arrows at its own edges, and the screen's arrows return afterwards
 - the style menu opens (by long-pressing the expression icon) and has the four buttons and two
