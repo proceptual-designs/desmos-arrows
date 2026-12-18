@@ -54,17 +54,17 @@ An independent project, not affiliated with or endorsed by Desmos Studio. Desmos
 
 | File | Size | Use |
 | --- | --- | --- |
-| `screenshot-1-graph.png` | 1280×800 | Both stores. Caption: Arrows where curves leave the screen, and open or closed dots where they end. |
-| `screenshot-2-menu.png` | 1280×800 | Both stores. Caption: Turn arrows and dots on per curve, in its style menu. |
-| `screenshot-3-popup.png` | 1280×800 | Both stores. Caption: Three settings in the toolbar popup. |
+| `screenshot-1-graph.png` | 1280×800 | Both stores. Caption: Arrows where curves leave the screen, and a closed dot where one ends. |
+| `screenshot-2-curves.png` | 1280×800 | Both stores. Caption: Arrows on every arm, an open dot at a missing point, and dots at the ends of a parametric curve. |
+| `screenshot-3-menu.png` | 1280×800 | Both stores. Caption: Turn arrows and dots on per curve, in its style menu. |
+| `screenshot-4-popup.png` | 1280×800 | Both stores. Caption: Three settings in the toolbar popup. |
 | `promo-small-440x280.png` | 440×280 | Chrome only: small promo tile. |
 | `promo-marquee-1400x560.png` | 1400×560 | Chrome only: marquee promo tile. |
 | `../extension/icons/icon128.png` | 128×128 | Chrome: store icon. |
 
-Behaviour gallery (`gallery/`, 1280×800, captions built in; `npm run gallery`). Chrome takes at
-most 5 screenshots: `screenshot-1-graph`, `screenshot-2-menu`, `gallery/01-ends-vs-all`,
-`gallery/03-domain-ends` and `gallery/04-jumps-and-holes` make a good set. AMO takes more, so add the rest
-there.
+The four screenshots above are the store's screenshots (graphs in Desmos's projector mode, so the
+lines are easy to see). The behaviour gallery (`gallery/`, 1280×800, captions built in;
+`npm run gallery`) is for the README or AMO, if wanted.
 
 | File | Shows |
 | --- | --- |
