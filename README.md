@@ -73,3 +73,7 @@ Needs Node.js; run `npm install` once.
 
 Bump `version` in `extension/manifest.json` before each store upload. See [AGENTS.md](AGENTS.md)
 for how the extension works and the rules for changing it.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
