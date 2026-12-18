@@ -32,12 +32,14 @@
     maxFine: 8000,
     bisectPts: 40,        // samples per level when bisecting towards a domain end
     bisectLevels: 4,
+    jumpPx: 3,            // a sample-to-sample step this big (and far bigger than its neighbours) may be a jump
+    maxJumps: 40,         // suspected jumps followed up per curve
+    nicePts: 250,         // "nice" numbers checked per curve for holes and single points
     zoomPts: 40,          // samples per level when testing an off-screen excursion for an asymptote
     zoomLevels: 3,
     unboundedPx: 0.5,     // still growing by this much at the last zoom level => asymptote
     lenPx: 16,            // arrowhead length along the curve, px (at default thickness)
     halfPx: 8,            // arrowhead half-width, px
-    marginPx: 2,          // tip inset from the screen edge, px (half the line width is added)
     defaultLW: 2.5,
     defaultPointSize: 9,
     polarDefault: [0, 12 * Math.PI],
@@ -281,6 +283,27 @@
     return out;
   }
 
+  // simple numbers in [a, b], where holes and jumps usually are: fractions with small
+  // denominators (or round decimals on a wide view) and fractions of π
+  const gcd = (p, q) => { while (q) [p, q] = [q, p % q]; return p; };
+  function niceNumbers(a, b, max) {
+    const out = [], w = b - a;
+    const q = Math.min(60, Math.floor(Math.sqrt(max / (0.31 * w))));
+    if (q >= 1) {
+      for (let d = 1; d <= q; d++)
+        for (let n = Math.ceil(a * d); n <= Math.floor(b * d); n++) if (gcd(Math.abs(n), d) === 1) out.push(n / d);
+    } else {
+      const per = Math.pow(10, Math.ceil(Math.log10(w / max)));   // step 10, 100, ...
+      for (let n = Math.ceil(a / per); n <= Math.floor(b / per); n++) out.push(n * per);
+    }
+    for (const d of [1, 2, 3, 4, 6, 12]) {
+      if ((w * d) / Math.PI > max / 3) break;
+      for (let n = Math.ceil((a * d) / Math.PI); n <= Math.floor((b * d) / Math.PI); n++)
+        if (n !== 0 && gcd(Math.abs(n), d) === 1) out.push((n * Math.PI) / d);
+    }
+    return out;
+  }
+
   // ---------- one curve ----------
   async function computeCurve(en, V) {
     const empty = { en, arrows: [], closed: [], open: [] };
@@ -300,8 +323,11 @@
     const C = await sample(slot, s0, { a: fa, d: fd, N });
     if (!C) return empty;
 
-    const m = (CFG.marginPx + lw / 2) * V.k;
-    const box = { x0: V.L + m / V.sx, x1: V.R - m / V.sx, y0: V.B + m / V.sy, y1: V.T - m / V.sy };
+    // exits are found against a box 0.5 px inside the screen (so a y = f(x) curve sampled from
+    // edge to edge still leaves it at both sides); arrow tips then go exactly on the screen edge,
+    // so none of the curve shows beyond them
+    const box = { x0: V.L + 0.5 / V.sx, x1: V.R - 0.5 / V.sx, y0: V.B + 0.5 / V.sy, y1: V.T - 0.5 / V.sy };
+    const edge = { x0: V.L, x1: V.R, y0: V.B, y1: V.T };
     const ins = (x, y) => finite(x, y) && x >= box.x0 && x <= box.x1 && y >= box.y0 && y <= box.y1;
     const onScreen = (x, y) => finite(x, y) && x >= V.L && x <= V.R && y >= V.B && y <= V.T;
     const cx = (V.L + V.R) / 2, cy = (V.B + V.T) / 2;
@@ -385,6 +411,79 @@
     if (!(await runJobs(slot, jobs))) return empty;
     crossings.sort((p, q) => p.key - q.key);
 
+    // jumps, holes and single points inside the domain (y = f(x) and x = g(y), with end dots on)
+    if (st.dots && (curve.kind === 'fx' || curve.kind === 'fy')) {
+      const isX = curve.kind === 'fx';
+      const val = (x, y) => (isX ? y : x);                 // the function's value at a sample
+      const P = (c, v) => (isX ? [c, v] : [v, c]);          // a point at parameter c with value v
+      const pxv = isX ? V.sy : V.sx;                        // pixels per unit of value
+      const near = (p, q) => Math.abs(p - q) * pxv < 1.5;
+      const cs = new Set();
+
+      // suspected jumps: a step much bigger than the steps either side; bisect, and if the gap
+      // does not shrink it is a jump
+      const step = (i) => (fin(i) && fin(i + 1) ? Math.abs(val(C.x[i + 1], C.y[i + 1]) - val(C.x[i], C.y[i])) * pxv : 0);
+      const sus = [];
+      for (let i = 0; i < N && sus.length < CFG.maxJumps; i++) {
+        const d = step(i);
+        if (d > CFG.jumpPx && d > 4 * Math.max(i > 0 ? step(i - 1) : 0, i + 1 < N ? step(i + 1) : 0)) sus.push(i);
+      }
+      const bjobs = sus.map((i) => {
+        let lo = C.s[i], hi = C.s[i + 1], lvl = 0;
+        const job = {
+          done: false,
+          request: () => linspace(lo, hi, CFG.bisectPts),
+          consume(s, x, y) {
+            let best = -1, bd = 0;
+            for (let j = 0; j + 1 < s.length; j++) {
+              if (!finite(x[j], y[j]) || !finite(x[j + 1], y[j + 1])) continue;
+              const d = Math.abs(val(x[j + 1], y[j + 1]) - val(x[j], y[j])) * pxv;
+              if (d > bd) { bd = d; best = j; }
+            }
+            if (best < 0 || bd < CFG.jumpPx) { job.done = true; return; }   // smooth after all
+            lo = s[best]; hi = s[best + 1];
+            if (++lvl >= CFG.bisectLevels) {
+              const cands = candidates(lo, hi);
+              cs.add(cands.length ? cands[0] : (lo + hi) / 2);
+              job.done = true;
+            }
+          },
+        };
+        return job;
+      });
+      if (bjobs.length && !(await runJobs(slot, bjobs))) return empty;
+      for (const c of niceNumbers(a, b, CFG.nicePts)) cs.add(c);
+
+      // look at each point and just either side of it
+      const pts = [...cs];
+      const dOf = (c) => Math.max(Math.abs(c) * 1e-12, (b - a) * 1e-9);
+      const pjob = {
+        done: false,
+        request: () => pts.flatMap((c) => { const d = dOf(c); return [c - 10 * d, c - d, c, c + d, c + 10 * d]; }),
+        consume(s, x, y) {
+          pts.forEach((c, k) => {
+            const v = [0, 1, 2, 3, 4].map((j) => (finite(x[5 * k + j], y[5 * k + j]) ? val(x[5 * k + j], y[5 * k + j]) : NaN));
+            const [l2, l1, y0, r1, r2] = v;
+            if (![l2, l1, r1, r2].every(isFinite) || !near(l1, l2) || !near(r1, r2)) return;   // no settled limits
+            if (near(l1, r1)) {   // the curve runs through c
+              const L = (l1 + r1) / 2;
+              if (!isFinite(y0)) open.push(P(c, L));
+              else if (!near(y0, L)) { open.push(P(c, L)); closed.push(P(c, y0)); }
+              return;
+            }
+            // a jump at c
+            const i = Math.min(N - 1, Math.max(0, Math.floor(((c - a) / (b - a)) * N)));
+            breaks.push(frac(i, c));
+            if (isFinite(y0) && near(y0, l1)) { closed.push(P(c, l1)); open.push(P(c, r1)); }
+            else if (isFinite(y0) && near(y0, r1)) { closed.push(P(c, r1)); open.push(P(c, l1)); }
+            else { open.push(P(c, l1), P(c, r1)); if (isFinite(y0)) closed.push(P(c, y0)); }
+          });
+          pjob.done = true;
+        },
+      };
+      if (pts.length && !(await runJobs(slot, [pjob]))) return empty;
+    }
+
     // "Ends": find off-screen excursions that are really asymptotes
     if (st.arrows === 'ends') {
       const zjobs = [];
@@ -439,7 +538,7 @@
       for (const e2 of ev) { if (e2.c) br.push(e2.c); else flush(); }
       flush();
     }
-    const arrows = chosen.map((c) => arrowAt(c.seg, ins, box, V, (st.arrowSize || autoArrow(lw)) * V.k)).filter(Boolean);
+    const arrows = chosen.map((c) => arrowAt(c.seg, ins, edge, V, (st.arrowSize || autoArrow(lw)) * V.k)).filter(Boolean);
 
     // ends of a parametric or polar domain
     if (st.dots && (curve.kind === 'param' || curve.kind === 'polar')) {
@@ -456,11 +555,13 @@
   function arrowAt([xa, ya, xb, yb], ins, box, V, sizePx) {
     const [p, q] = ins(xa, ya) ? [[xa, ya], [xb, yb]] : [[xb, yb], [xa, ya]];
     const d = [q[0] - p[0], q[1] - p[1]];
-    let t = 1;
-    if (q[0] > box.x1) t = Math.min(t, (box.x1 - p[0]) / d[0]);
-    if (q[0] < box.x0) t = Math.min(t, (box.x0 - p[0]) / d[0]);
-    if (q[1] > box.y1) t = Math.min(t, (box.y1 - p[1]) / d[1]);
-    if (q[1] < box.y0) t = Math.min(t, (box.y0 - p[1]) / d[1]);
+    // where the ray from p through q leaves the box: the tip goes exactly on the edge
+    let t = Infinity;
+    if (d[0] > 0) t = Math.min(t, (box.x1 - p[0]) / d[0]);
+    if (d[0] < 0) t = Math.min(t, (box.x0 - p[0]) / d[0]);
+    if (d[1] > 0) t = Math.min(t, (box.y1 - p[1]) / d[1]);
+    if (d[1] < 0) t = Math.min(t, (box.y0 - p[1]) / d[1]);
+    if (!(t >= 0 && t < Infinity)) t = 1;
     const tip = [p[0] + t * d[0], p[1] + t * d[1]];
     let ux = d[0] * V.sx, uy = d[1] * V.sy;
     const len = Math.hypot(ux, uy);

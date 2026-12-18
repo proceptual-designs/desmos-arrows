@@ -35,7 +35,9 @@ Open a curve's style menu in desmos.com/calculator. Under the line style:
 - **Arrows:** None (default) / Ends / All
   - *Ends:* only where a branch of the graph leaves for good (the ends of a branch, asymptotes).
   - *All:* everywhere the graph leaves the screen.
-- **End dots:** on or off.
+- **End dots:** on or off. Closed where the end point is included, open where it isn't. They also
+  mark jumps, missing points (holes) and single points that sit off the curve, for `y = f(x)` and
+  `x = g(y)` curves.
 
 Under the line width:
 

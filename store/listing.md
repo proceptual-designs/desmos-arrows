@@ -25,6 +25,7 @@ Open a curve's style menu and choose, under the line style:
 
 END DOTS
 Switch on end dots to mark where a graph stops: a closed dot if the end point is included, an open dot if it isn't. The extension works this out from the curve itself, so y = √x {x < 4} gets a closed dot at (0, 0) and an open dot at (4, 2).
+Jumps and holes are marked too: floor(x) gets a closed dot where each step starts and an open dot where the one before ends, and (x² − 1)/(x − 1) gets an open dot at its missing point (1, 2).
 
 SIZES
 Arrow size and dot size follow the curve's line width, or you can set them yourself under the line width.
@@ -62,7 +63,7 @@ An independent project, not affiliated with or endorsed by Desmos Studio. Desmos
 
 Behaviour gallery (`gallery/`, 1280×800, captions built in; `npm run gallery`). Chrome takes at
 most 5 screenshots: `screenshot-1-graph`, `screenshot-2-menu`, `gallery/01-ends-vs-all`,
-`gallery/03-domain-ends` and `gallery/04-curve-types` make a good set. AMO takes more, so add the rest
+`gallery/03-domain-ends` and `gallery/04-jumps-and-holes` make a good set. AMO takes more, so add the rest
 there.
 
 | File | Shows |
@@ -70,9 +71,10 @@ there.
 | `gallery/01-ends-vs-all.png` | Ends and All side by side |
 | `gallery/02-asymptotes.png` | Arrows on every arm of `3/(x²−4)` and `tan x` |
 | `gallery/03-domain-ends.png` | Open and closed dots, including ends at −4/3 and 2π |
-| `gallery/04-curve-types.png` | `x = g(y)`, polar and parametric curves |
-| `gallery/05-sizes.png` | Arrow and dot sizes following the line width |
-| `gallery/06-sliders.png` | The same curve at two slider values |
+| `gallery/04-jumps-and-holes.png` | Dots at jumps, a hole and a single point off the curve |
+| `gallery/05-curve-types.png` | `x = g(y)`, polar and parametric curves |
+| `gallery/06-sizes.png` | Arrow and dot sizes following the line width |
+| `gallery/07-sliders.png` | The same curve at two slider values |
 
 ## Chrome Web Store (developer dashboard)
 

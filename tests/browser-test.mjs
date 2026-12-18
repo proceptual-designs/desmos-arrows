@@ -85,6 +85,38 @@ try {
   check('0 <= x <= 2π gets closed dots at both ends', ends.c6 === 2 && ends.o6 === 0, `closed ${ends.c6}, open ${ends.o6}`);
   await page.evaluate(() => { Calc.removeExpression({ id: 't5' }); Calc.removeExpression({ id: 't6' }); });
 
+  // jumps and holes: floor(x) on [-2, 1) has closed dots where each step starts and open dots
+  // where the one before ends; (x²-1)/(x-1) has a hole at (1, 2)
+  const jh = await page.evaluate(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    Calc.setExpression({ id: 't7', latex: 'y=\\operatorname{floor}\\left(x\\right)\\left\\{-2\\le x<1\\right\\}' });
+    Calc.setExpression({ id: 't8', latex: 'y=\\frac{x^{2}-1}{x-1}' });
+    await sleep(500);
+    desmosArrows.set('t7', { dots: true });
+    desmosArrows.set('t8', { dots: true });
+    await sleep(3500);
+    const l = Calc.getState().expressions.list, lat = (id) => (l.find((e) => e.id === id) || {}).latex || '';
+    const pts = (s) => [...s.matchAll(/\\left\((-?[\d.]+),(-?[\d.]+)\\right\)/g)].map((m) => `${+(+m[1]).toFixed(3)},${+(+m[2]).toFixed(3)}`).sort();
+    const r = { c7: pts(lat('arw_c_t7')), o7: pts(lat('arw_o_t7')), c8: pts(lat('arw_c_t8')), o8: pts(lat('arw_o_t8')) };
+    Calc.removeExpression({ id: 't7' }); Calc.removeExpression({ id: 't8' });
+    return r;
+  });
+  check('jumps: floor(x) gets closed and open dots at each step', jh.c7.join(' ') === '-1,-1 -2,-2 0,0' && jh.o7.join(' ') === '-1,-2 0,-1 1,0',
+    `closed ${jh.c7.join(' ')}; open ${jh.o7.join(' ')}`);
+  check('holes: (x²-1)/(x-1) gets an open dot at (1, 2)', jh.c8.length === 0 && jh.o8.join(' ') === '1,2', `closed ${jh.c8.join(' ')}; open ${jh.o8.join(' ')}`);
+
+  // arrow tips sit exactly on the screen edge, so the curve doesn't show beyond them
+  const tip = await page.evaluate(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    Calc.setMathBounds({ left: -10, right: 10, bottom: -5, top: 5 });
+    await sleep(2500);
+    const lat = (Calc.getState().expressions.list.find((e) => e.id === 'arw_a_t1') || {}).latex || '';
+    const lists = [...lat.matchAll(/\\left\[(.*?)\\right\]/g)].map((m) => [...m[1].matchAll(/\\left\((-?[\d.]+),(-?[\d.]+)\\right\)/g)].map((q) => [+q[1], +q[2]]));
+    const tips = lists[1] || [];
+    return tips.map(([x, y]) => Math.min(Math.abs(x - 10), Math.abs(x + 10), Math.abs(y - 5), Math.abs(y + 5)));
+  });
+  check('arrow tips are on the screen edge', tip.length === 4 && tip.every((d) => d < 1e-6), tip.map((d) => d.toExponential(1)).join(' '));
+
   // Export Image: a square export of a wide screen shows more y, so y = 1/x's vertical arrows must
   // reach the image's edges (y near ±10), not the screen's; afterwards the screen arrows return
   const ex = await page.evaluate(async () => {

@@ -47,7 +47,19 @@ const SCENES = [
     bounds: [-7, 8, -5.5, 5],
   },
   {
-    name: '04-curve-types',
+    name: '04-jumps-and-holes',
+    title: 'Jumps and holes',
+    sub: 'At a jump, a closed dot where the point belongs and an open dot where it doesn\u2019t. A missing point gets an open dot.',
+    e: [
+      ['a', 'y=\\operatorname{floor}\\left(\\frac{x}{2}\\right)+4\\left\\{-6\\le x\\le-1\\right\\}', C.blue, { arrows: 'ends', dots: true }],
+      ['b', 'y=\\left\\{x<2:\\frac{x}{2}-4,-\\frac{x}{2}\\right\\}\\left\\{x<7\\right\\}', C.red, { arrows: 'ends', dots: true }],
+      ['c', 'y=\\frac{x^{2}-9}{x+3}\\cdot\\frac{1}{2}+1', C.green, { arrows: 'ends', dots: true }],
+      ['d', 'y=\\left\\{x=2:5,\\frac{x^{2}}{4}+2\\right\\}\\left\\{0\\le x\\le3\\right\\}', C.purple, { arrows: 'ends', dots: true }],
+    ],
+    bounds: [-8, 9, -6.5, 8],
+  },
+  {
+    name: '05-curve-types',
     title: 'Not just y = f(x)',
     sub: 'Also x = g(y), polar and parametric curves, with their domains.',
     e: [
@@ -58,7 +70,7 @@ const SCENES = [
     bounds: [-7, 7, -5, 5],
   },
   {
-    name: '05-sizes',
+    name: '06-sizes',
     title: 'Sizes that match the line',
     sub: 'Arrows and dots grow with the line width, or set your own sizes in the style menu.',
     e: [
@@ -69,7 +81,7 @@ const SCENES = [
     bounds: [-7, 7, -6, 6],
   },
   {
-    name: '06-sliders',
+    name: '07-sliders',
     title: 'Live with sliders',
     sub: 'Arrows and dots follow as you drag a slider, pan or zoom: the same curve at two values of k.',
     split: [0.5, 2].map((k) => ({

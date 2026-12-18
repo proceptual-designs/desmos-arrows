@@ -62,8 +62,11 @@ skipped.
 - **Edge crossings:** a coarse sample (1500 points across the screen, or 4000 across the domain
   for parametric and polar curves), refined with a fine sample in each crossing interval.
 - **Arrowheads:** back along the tangent from the crossing, then out to each side, drawn as
-  `polygon(A, tip, B, tip)`. The tip is inset from the screen edge by a margin plus half the line
-  width. Sizes scale with line width unless the user sets one.
+  `polygon(A, tip, B, tip)`. The tip goes exactly on the screen edge (the ray through the
+  crossing is extended to the edge), so none of the curve shows beyond it. Exits are detected
+  against a box 0.5 px inside the screen: a `y = f(x)` curve is sampled from edge to edge, and
+  without the inset its end samples would never count as outside. Sizes scale with line width
+  unless the user sets one.
 - **Ends vs All:** branches are split at undefined points and at asymptotes. An off-screen
   excursion is an asymptote if its peak keeps growing as it is zoomed into (`zoomLevels`,
   `unboundedPx`). "Ends" draws arrows only where a branch leaves for good; "All" draws one at
@@ -73,8 +76,20 @@ skipped.
   there: defined means a closed dot, undefined an open dot. Values Desmos must evaluate at
   exactly are sent at full precision (`num`), not `fmt`'s 12 decimals: rounded, an end at
   -4/3 or 2π lands just outside `x ≤ -4/3` and would get an open dot.
-- **Not marked:** jumps inside a piecewise function and single missing points (holes) get no
-  dots; only the ends of each branch's domain do.
+- **Jumps, holes and single points** (`y = f(x)` and `x = g(y)` only, when end dots are on):
+  - Jumps: a sample step much bigger than its neighbours (`jumpPx`, at most `maxJumps`) is
+    bisected; if the gap doesn't shrink, it is a jump, and its position is snapped as above.
+  - Holes can't be seen in the samples, so the curve is also evaluated at "nice" numbers in view
+    (`niceNumbers`: fractions with small denominators, or round decimals on a wide view, and
+    fractions of π; about `nicePts` of them).
+  - Each such point c is evaluated at c−10δ, c−δ, c, c+δ, c+10δ. If both one-sided limits are
+    settled and agree, an undefined c is a hole (open dot) and a c off the limit is a single point
+    (closed dot, plus an open dot at the limit). If they disagree, it is a jump: a closed dot on
+    the side c belongs to and an open dot on the other, and the branch is split for "Ends".
+    Unsettled limits (asymptotes, oscillation such as sin(1/x)) give no dots.
+  - Not covered: parametric and polar curves, and holes at numbers that aren't "nice" at the
+    current zoom (zooming in finds them).
+  - Cost: about 5 × `nicePts` extra evaluations per redraw for each curve with dots on.
 
 All tuning constants are in `CFG` at the top of `content.js`, and are exposed in the console as
 `desmosArrows.CFG`.
@@ -123,8 +138,9 @@ screen's, so arrows computed for the screen would stop short of, or run past, th
 from `viewForShot`, with `k = graphLineWidth / 2.5` to scale sizes the way Desmos scales lines),
 redraws, takes the picture, then clears `exportView` and redraws for the screen. Calls are queued.
 The dialog does not re-render its preview when the graph changes, so redrawing cannot loop.
-`npm test` checks both the export and the return to the screen. Not covered: the synchronous
-`Calc.screenshot` and Share → Print.
+`npm test` checks both the export and the return to the screen. Share → Print draws correctly
+without any of this (checked by hand). Not covered: the synchronous `Calc.screenshot`, which can't
+wait for a redraw.
 
 ### The style-menu controls
 
@@ -194,13 +210,15 @@ node tests/browser-test.mjs chrome     # one browser
 The test starts the installed Chrome and Firefox headless, each with a new temporary profile, and
 loads the extension. In Chrome it uses Puppeteer's `enableExtensions`; in Firefox,
 `browser.installExtension`. It then opens desmos.com/calculator (so it needs a network connection)
-and checks 16 things in each browser:
+and checks 19 things in each browser:
 
 - the extension runs and its settings arrive
 - arrowheads for `y = 1/x` with Ends
 - a closed dot at (0, 0) and an open dot at (4, 2) for `√x` with `x < 4`
 - the folder is secret and not in the expression list
 - ends at -4/3 and 2π get the right dots (closed for `≤`, open for `<`)
+- dots at the jumps of `floor(x)` and at the hole of `(x²−1)/(x−1)`
+- arrow tips exactly on the screen edge
 - an exported image gets arrows at its own edges, and the screen's arrows return afterwards
 - the style menu opens (by long-pressing the expression icon) and has the four buttons and two
   size rows, with icons that render
