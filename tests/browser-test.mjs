@@ -65,6 +65,46 @@ try {
   check('arrowheads generated for y = 1/x (Ends)', r.arrowsT1);
   check('end dots generated for sqrt(x), x < 4', !!(r.dotsT2[0] || r.dotsT2[1]), 'closed: ' + (r.dotsT2[0] ? 'yes' : 'no') + ', open: ' + (r.dotsT2[1] ? 'yes' : 'no'));
   check('folder is secret and left out of the list', r.folderSecret && r.foldersInList === 0);
+
+  // ends at numbers without a finite decimal: x <= -4/3 is included (closed), -6 < x is not (open);
+  // 0 <= x <= 2π is closed at both ends
+  const ends = await page.evaluate(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    Calc.setExpression({ id: 't5', latex: 'y=\\frac{x}{2}+3\\left\\{-6<x\\le-\\frac{4}{3}\\right\\}' });
+    Calc.setExpression({ id: 't6', latex: 'y=\\sin\\left(x\\right)\\left\\{0\\le x\\le2\\pi\\right\\}' });
+    await sleep(500);
+    desmosArrows.set('t5', { dots: true });
+    desmosArrows.set('t6', { dots: true });
+    await sleep(3000);
+    const l = Calc.getState().expressions.list, lat = (id) => (l.find((e) => e.id === id) || {}).latex || '';
+    const count = (s) => (s.match(/\\left\(/g) || []).length;   // points in a list of (x, y)
+    const xs = (s) => [...s.matchAll(/\\left\((-?[\d.]+),/g)].map((m) => +(+m[1]).toFixed(4));
+    return { c5: xs(lat('arw_c_t5')), o5: xs(lat('arw_o_t5')), c6: count(lat('arw_c_t6')), o6: count(lat('arw_o_t6')) };
+  });
+  check('x <= -4/3 gets a closed dot, -6 < x an open one', ends.c5.join() === '-1.3333' && ends.o5.join() === '-6', JSON.stringify({ closed: ends.c5, open: ends.o5 }));
+  check('0 <= x <= 2π gets closed dots at both ends', ends.c6 === 2 && ends.o6 === 0, `closed ${ends.c6}, open ${ends.o6}`);
+  await page.evaluate(() => { Calc.removeExpression({ id: 't5' }); Calc.removeExpression({ id: 't6' }); });
+
+  // Export Image: a square export of a wide screen shows more y, so y = 1/x's vertical arrows must
+  // reach the image's edges (y near ±10), not the screen's; afterwards the screen arrows return
+  const ex = await page.evaluate(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const ys = () => [...((Calc.getState().expressions.list.find((e) => e.id === 'arw_a_t1') || {}).latex || '')
+      .matchAll(/\\left\((-?[\d.]+),(-?[\d.]+)\\right\)/g)].map((m) => +m[2]);
+    const drawn = () => JSON.stringify(Calc.getState().expressions.list.filter((e) => /^arw_[aco]_/.test(e.id)).map((e) => e.latex));
+    Calc.setMathBounds({ left: -10, right: 10, bottom: -5, top: 5 });
+    await sleep(2500);
+    const screenTop = Math.max(...ys()), before = drawn();
+    const inShot = await new Promise((res) => Calc.asyncScreenshot({
+      width: 500, height: 500, mode: 'preserveX', targetPixelRatio: 1, format: 'png',
+      mathBounds: { left: -10, right: 10, bottom: -5, top: 5 },
+      settings: { graphLineWidth: 2.5, pointLineWidth: 7.5 },
+    }, () => res(Math.max(...ys()))));
+    await sleep(2500);
+    return { screenTop, inShot, restored: drawn() === before };
+  });
+  check('exported image gets arrows at its own edges', ex.screenTop < 5.1 && ex.inShot > 9.5, `screen top arrow y ${ex.screenTop.toFixed(2)}, in export ${ex.inShot.toFixed(2)}`);
+  check('screen arrows return after an export', ex.restored);
   await page.mouse.move(5, 5);
   await page.screenshot({ path: `${OUT}/${which}-graph.png` });
 

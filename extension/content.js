@@ -76,6 +76,13 @@
     if (s.includes('.')) s = s.replace(/0+$/, '').replace(/\.$/, '');
     return s === '-0' ? '0' : s;
   };
+  // full precision, for values Desmos must evaluate at exactly (a domain end such as -4/3 or 2π
+  // must stay inside "x <= -4/3"); fmt's 12 decimals would move it just outside
+  const num = (n) => {
+    if (!isFinite(n)) return '0';
+    const s = String(n);
+    return /e/i.test(s) ? n.toFixed(20).replace(/0+$/, '').replace(/\.$/, '') : s;
+  };
   const pt = (p) => `\\left(${fmt(p[0])},${fmt(p[1])}\\right)`;
   const list = (a) => `\\left[${a.join(',')}\\right]`;
   const linspace = (a, b, k) => Array.from({ length: k + 1 }, (_, j) => a + ((b - a) * j) / k);
@@ -196,7 +203,7 @@
     }
     for (let o = 0; o < s.length; o += CFG.chunk) {
       const part = s.slice(o, o + CFG.chunk);
-      const [hx, hy] = await sampleRaw(slot, list(part.map(fmt)), part.length);
+      const [hx, hy] = await sampleRaw(slot, list(part.map(num)), part.length);
       if (hx === undefined || hy === undefined) return null;
       X = X.concat(hx || part); Y = Y.concat(hy || part);
     }
@@ -206,7 +213,7 @@
   async function runJobs(slot, jobs) {
     let act = jobs.filter((j) => !j.done);
     while (act.length) {
-      const reqs = act.map((j) => j.request().map((v) => +fmt(v)));
+      const reqs = act.map((j) => j.request().map((v) => +num(v)));
       const res = await sample(slot, reqs.flat());
       if (!res) return false;
       let o = 0;
@@ -293,7 +300,7 @@
     const C = await sample(slot, s0, { a: fa, d: fd, N });
     if (!C) return empty;
 
-    const m = CFG.marginPx + lw / 2;
+    const m = (CFG.marginPx + lw / 2) * V.k;
     const box = { x0: V.L + m / V.sx, x1: V.R - m / V.sx, y0: V.B + m / V.sy, y1: V.T - m / V.sy };
     const ins = (x, y) => finite(x, y) && x >= box.x0 && x <= box.x1 && y >= box.y0 && y <= box.y1;
     const onScreen = (x, y) => finite(x, y) && x >= V.L && x <= V.R && y >= V.B && y <= V.T;
@@ -432,7 +439,7 @@
       for (const e2 of ev) { if (e2.c) br.push(e2.c); else flush(); }
       flush();
     }
-    const arrows = chosen.map((c) => arrowAt(c.seg, ins, box, V, st.arrowSize || autoArrow(lw))).filter(Boolean);
+    const arrows = chosen.map((c) => arrowAt(c.seg, ins, box, V, (st.arrowSize || autoArrow(lw)) * V.k)).filter(Boolean);
 
     // ends of a parametric or polar domain
     if (st.dots && (curve.kind === 'param' || curve.kind === 'polar')) {
@@ -538,9 +545,7 @@
     }
     if (!enabled.length) return;
 
-    const gp = Calc.graphpaperBounds;
-    const { left: L, right: R, bottom: B, top: T } = gp.mathCoordinates;
-    const V = { L, R, B, T, sx: gp.pixelCoordinates.width / (R - L), sy: gp.pixelCoordinates.height / (T - B) };
+    const V = exportView || screenView();
     const results = await Promise.all(enabled.map((en) => computeCurve(en, V).catch((err) => {
       console.error('[desmos arrows]', err);
       return { en, arrows: [], closed: [], open: [] };
@@ -554,8 +559,15 @@
     if (changed.length) quiet(() => Calc.setExpressions(changed));
   }
 
+  // the view arrows and dots are computed for: k scales line-width-based sizes (1 on screen)
+  function screenView() {
+    const gp = Calc.graphpaperBounds;
+    const { left: L, right: R, bottom: B, top: T } = gp.mathCoordinates;
+    return { L, R, B, T, sx: gp.pixelCoordinates.width / (R - L), sy: gp.pixelCoordinates.height / (T - B), k: 1 };
+  }
+
   // ---------- scheduling ----------
-  let lastSig = '', timer = null, busy = false, again = false;
+  let lastSig = '', timer = null, running = null, again = false;
   function signature() {
     const g = Calc.graphpaperBounds.mathCoordinates;
     const all = Calc.getExpressions();
@@ -563,13 +575,16 @@
       [e.id, e.type, e.latex, e.color, e.hidden, e.lineWidth, e.lineOpacity, e.parametricDomain, e.polarDomain]);
     return JSON.stringify([g.left, g.right, g.bottom, g.top, ex, all.filter(isOurs).map((e) => e.id), [...cache], location.pathname, hideFolder()]);
   }
-  async function kick() {
-    if (busy) { again = true; return; }
-    busy = true;
-    try { do { again = false; await update(); } while (again); }
-    catch (err) { console.error('[desmos arrows]', err); }
-    finally { busy = false; }
+  function kick() {   // resolves when the graph is up to date
+    if (running) { again = true; return running; }
+    running = (async () => {
+      try { do { again = false; await update(); } while (again); }
+      catch (err) { console.error('[desmos arrows]', err); }
+      finally { running = null; }
+    })();
+    return running;
   }
+
   // Throttle rather than debounce: while you pan or drag a slider the arrows keep up, redrawing
   // at most once per delay (each redraw reads the latest state, so the final view is always drawn).
   function redrawDelay() {
@@ -587,6 +602,54 @@
     }, redrawDelay());
   }
   function refresh() { lastSig = ''; schedule(); }
+
+  // ---------- exported images ----------
+  // Desmos's Export Image dialog draws the graph through Calc.asyncScreenshot, at its own size,
+  // view and line thickness. For each such picture, arrows and dots are redrawn for the image,
+  // the picture is taken, and then they are redrawn for the screen. (The dialog does not redraw
+  // its preview when the graph changes, so this cannot loop.)
+  let exportView = null;
+  let shotQueue = Promise.resolve();
+
+  function viewForShot(o) {
+    const gp = Calc.graphpaperBounds;
+    const w = +o.width || gp.pixelCoordinates.width, h = +o.height || gp.pixelCoordinates.height;
+    let { left: L, right: R, bottom: B, top: T } = o.mathBounds || gp.mathCoordinates;
+    const cx = (L + R) / 2, cy = (B + T) / 2;
+    const mode = o.mode || 'contain';
+    if (mode === 'preserveX' || (mode === 'contain' && w / (R - L) <= h / (T - B))) {
+      const half = ((R - L) / 2) * (h / w); B = cy - half; T = cy + half;
+    } else if (mode === 'preserveY' || mode === 'contain') {
+      const half = ((T - B) / 2) * (w / h); L = cx - half; R = cx + half;
+    }   // 'stretch': the bounds as given
+    const glw = o.settings && +o.settings.graphLineWidth;
+    return { L, R, B, T, sx: w / (R - L), sy: h / (T - B), k: glw > 0 ? glw / CFG.defaultLW : 1 };
+  }
+
+  function hookScreenshots() {
+    const orig = Calc.asyncScreenshot;
+    if (typeof orig !== 'function' || orig.arwHooked) return;
+    const hooked = function (opts, cb) {
+      if (typeof opts === 'function') { cb = opts; opts = {}; }
+      const o = opts || {};
+      const anyOn = [...cache.values()].some(active);
+      if (!anyOn) return orig.call(Calc, opts, cb);
+      shotQueue = shotQueue.then(() => new Promise((done) => {
+        const finish = (data) => {
+          exportView = null;
+          lastSig = '';
+          kick().finally(done);   // back to the screen
+          if (cb) cb(data);
+        };
+        exportView = viewForShot(o);
+        kick()
+          .then(() => sleep(50))   // let Desmos take in the new expressions
+          .then(() => orig.call(Calc, opts, finish), () => orig.call(Calc, opts, finish));
+      }));
+    };
+    hooked.arwHooked = true;
+    Calc.asyncScreenshot = hooked;
+  }
 
   // ---------- style-menu controls ----------
   // Icons are built with DOM calls (no innerHTML): each is made once, then cloned for every use.
@@ -805,6 +868,7 @@
 
   // ---------- start ----------
   function start() {
+    hookScreenshots();
     injectStyles();
     Calc.observe('graphpaperBounds.arwDots', schedule);
     Calc.observeEvent('change.arwDots', schedule);

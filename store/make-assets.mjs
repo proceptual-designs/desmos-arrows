@@ -3,6 +3,7 @@
 //   store/screenshot-2-menu.png    1280x800  a curve's style menu with the add-on's controls
 //   store/screenshot-3-popup.png   1280x800  the toolbar popup's settings
 //   store/promo-small-440x280.png  Chrome Web Store small promo tile
+//   store/promo-marquee-1400x560.png  Chrome Web Store marquee promo tile
 // usage: npm run store-assets      (CHROME_PATH overrides the Chrome location)
 import puppeteer from 'puppeteer-core';
 import { readFileSync } from 'node:fs';
@@ -43,6 +44,23 @@ try {
   });
   await page.mouse.move(1270, 790);
   await page.screenshot({ path: `${OUT}/screenshot-1-graph.png` });
+
+  // the same graph, without the expression list and controls, for the marquee tile
+  const GW = 780, GH = 560, TOP = 46;   // TOP: Desmos's header bar, cropped off
+  await page.setViewport({ width: GW, height: GH + TOP, deviceScaleFactor: 1 });
+  await page.evaluate(async () => {
+    Calc.updateSettings({ expressions: false, zoomButtons: false, settingsMenu: false, keypad: false });
+    Calc.setMathBounds({ left: -10, right: 10, bottom: -7.2, top: 7.2 });
+    await new Promise((r) => setTimeout(r, 3000));
+  });
+  await page.mouse.move(GW - 2, GH + TOP - 2);
+  const graphPng = await page.screenshot({ encoding: 'base64', clip: { x: 0, y: TOP, width: GW, height: GH } });
+  await page.setViewport({ width: 1280, height: 800, deviceScaleFactor: 1 });
+  await page.evaluate(async () => {
+    Calc.updateSettings({ expressions: true, zoomButtons: true, settingsMenu: true, keypad: true });
+    Calc.setMathBounds({ left: -10, right: 10, bottom: -7.5, top: 7.5 });
+    await new Promise((r) => setTimeout(r, 3000));
+  });
 
   // style menu for the first curve (long-press its icon)
   const icon = await page.$('.dcg-expressionitem[expr-id="a"] .dcg-expression-icon-container, .dcg-expressionitem[expr-id="a"] .dcg-tab');
@@ -86,6 +104,22 @@ try {
     <div>${name.replace(' for Desmos', '<div style="font-size:21px;font-weight:500;color:#4a6585;margin-top:6px">for Desmos</div>').replace('&', '&amp;')}</div>
     </body></html>`);
   await frame.screenshot({ path: `${OUT}/promo-small-440x280.png` });
+
+  // marquee promo tile 1400x560: name and tagline on the left, the real graph on the right
+  await frame.setViewport({ width: 1400, height: 560, deviceScaleFactor: 1 });
+  await frame.setContent(`<!DOCTYPE html><html><body style="margin:0;width:1400px;height:560px;display:flex;overflow:hidden;
+    background:linear-gradient(135deg,#ffffff,#e3ecf7);font:18px/1.45 system-ui,'Segoe UI',sans-serif;color:#1f3550">
+    <div style="width:620px;box-sizing:border-box;padding:0 56px;display:flex;flex-direction:column;justify-content:center">
+      <div style="display:flex;align-items:center;gap:24px;white-space:nowrap">
+        <img src="${iconData}" style="width:112px;height:112px">
+        <div style="font-size:40px;font-weight:600;line-height:1.15">Arrows &amp; End Dots<div style="font-size:26px;font-weight:500;color:#4a6585;margin-top:6px">for Desmos</div></div>
+      </div>
+      <p style="margin:34px 0 0;font-size:24px;line-height:1.4">Arrowheads where graphs leave the screen.<br>Open and closed dots where they end.</p>
+      <p style="margin:16px 0 0;color:#4a6585">Set per curve in its style menu. Saved with the graph.</p>
+    </div>
+    <img src="data:image/png;base64,${graphPng}" style="width:${GW}px;height:${GH}px;box-shadow:-8px 0 28px rgba(20,40,80,.12)">
+    </body></html>`);
+  await frame.screenshot({ path: `${OUT}/promo-marquee-1400x560.png` });
   console.log('store images written to', OUT);
 } finally {
   await browser.close();

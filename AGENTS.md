@@ -19,7 +19,8 @@ extension/            everything that ships; this folder is the extension and th
   popup.html/.js      toolbar popup: "Hide the add-on's folder" and "Redraw delay"
   icons/              16, 32, 48, 128 px
 tests/browser-test.mjs  end-to-end test in real Chrome and Firefox (Puppeteer)
-store/                store listing text and form answers (listing.md), images, and the script that makes them
+store/                store listing text and form answers (listing.md), images, and the scripts that make
+                      them (make-assets.mjs: store images; make-gallery.mjs: gallery/ of behaviours)
 package.json          dev tooling only: web-ext and puppeteer-core; the extension has no build step
 dist/                 build output (git-ignored)
 ```
@@ -69,7 +70,11 @@ skipped.
   every exit.
 - **End dots:** each domain end is found by bisection, then snapped to the simplest nearby number
   (a fraction, a fraction of π, or the square root of a fraction). Desmos evaluates the curve
-  there: defined means a closed dot, undefined an open dot.
+  there: defined means a closed dot, undefined an open dot. Values Desmos must evaluate at
+  exactly are sent at full precision (`num`), not `fmt`'s 12 decimals: rounded, an end at
+  -4/3 or 2π lands just outside `x ≤ -4/3` and would get an open dot.
+- **Not marked:** jumps inside a piecewise function and single missing points (holes) get no
+  dots; only the ends of each branch's domain do.
 
 All tuning constants are in `CFG` at the top of `content.js`, and are exposed in the console as
 `desmosArrows.CFG`.
@@ -107,6 +112,20 @@ All tuning constants are in `CFG` at the top of `content.js`, and are exposed in
   arrows keep up, redrawing at most once per delay (popup setting, default 50 ms). Each redraw
   reads the latest state, and a redraw is skipped when nothing relevant changed (`signature()`).
 
+### Exported images
+
+Desmos's Share → Export Image dialog renders through `Calc.asyncScreenshot(opts, callback)`, with
+its own `width`, `height`, `mode` (`preserveX`), `mathBounds` and line thickness
+(`settings.graphLineWidth`: Thin 2.5, Medium 3.5, Thick 5). The view of the image differs from the
+screen's, so arrows computed for the screen would stop short of, or run past, the image's edges.
+
+`hookScreenshots` wraps `Calc.asyncScreenshot`. For each call it sets `exportView` (the image's view,
+from `viewForShot`, with `k = graphLineWidth / 2.5` to scale sizes the way Desmos scales lines),
+redraws, takes the picture, then clears `exportView` and redraws for the screen. Calls are queued.
+The dialog does not re-render its preview when the graph changes, so redrawing cannot loop.
+`npm test` checks both the export and the return to the screen. Not covered: the synchronous
+`Calc.screenshot` and Share → Print.
+
 ### The style-menu controls
 
 `injectMenu` (run from a `MutationObserver`, throttled to one call per animation frame) finds the
@@ -133,7 +152,8 @@ breaks after a Desmos update, look here first:
   `.dcg-options-right-side`, `.dcg-line-thickness-row`
 
 The public API parts used are `Calc.getState/setState`, `setExpression(s)`, `getExpressions`,
-`HelperExpression`, `graphpaperBounds`, `observe` and `observeEvent`.
+`HelperExpression`, `graphpaperBounds`, `observe`, `observeEvent` and `asyncScreenshot` (wrapped,
+see above; the options the Export Image dialog passes are not documented).
 
 ## Rules for changes
 
@@ -174,12 +194,14 @@ node tests/browser-test.mjs chrome     # one browser
 The test starts the installed Chrome and Firefox headless, each with a new temporary profile, and
 loads the extension. In Chrome it uses Puppeteer's `enableExtensions`; in Firefox,
 `browser.installExtension`. It then opens desmos.com/calculator (so it needs a network connection)
-and checks 12 things in each browser:
+and checks 16 things in each browser:
 
 - the extension runs and its settings arrive
 - arrowheads for `y = 1/x` with Ends
 - a closed dot at (0, 0) and an open dot at (4, 2) for `√x` with `x < 4`
 - the folder is secret and not in the expression list
+- ends at -4/3 and 2π get the right dots (closed for `≤`, open for `<`)
+- an exported image gets arrows at its own edges, and the screen's arrows return afterwards
 - the style menu opens (by long-pressing the expression icon) and has the four buttons and two
   size rows, with icons that render
 - clicking "All" updates the menu and the label saved in the graph
@@ -205,7 +227,8 @@ For a quick manual check in the page console: `desmosArrows.set('<expression id>
 1. Bump `version` in `extension/manifest.json`. Both stores reject a version they have already
    received. Keep `package.json`'s version in step.
 2. `npm test`, then `npm run build`.
-3. If the UI changed, remake the store images with `npm run store-assets` (Chrome, logged out).
+3. If the UI changed, remake the store images with `npm run store-assets` and `npm run gallery`
+   (Chrome, logged out).
    Upload `dist/arrows_end_dots_for_desmos-<version>.zip` to the Chrome Web Store and to
    addons.mozilla.org, with the text and form answers in `store/listing.md`. AMO may ask for
    source code; the extension has no build step, so the zip is the source.

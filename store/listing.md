@@ -1,7 +1,7 @@
 # Store listings
 
 Text and form answers for the Chrome Web Store and addons.mozilla.org (AMO). Images are in this
-folder; remake them with `npm run store-assets`. Upload `dist/arrows_end_dots_for_desmos-<version>.zip`
+folder; remake them with `npm run store-assets` and `npm run gallery`. Upload `dist/arrows_end_dots_for_desmos-<version>.zip`
 (from `npm run build`) to both stores.
 
 ## Shared text
@@ -57,7 +57,22 @@ An independent project, not affiliated with or endorsed by Desmos Studio. Desmos
 | `screenshot-2-menu.png` | 1280×800 | Both stores. Caption: Turn arrows and dots on per curve, in its style menu. |
 | `screenshot-3-popup.png` | 1280×800 | Both stores. Caption: Two settings in the toolbar popup. |
 | `promo-small-440x280.png` | 440×280 | Chrome only: small promo tile. |
+| `promo-marquee-1400x560.png` | 1400×560 | Chrome only: marquee promo tile. |
 | `../extension/icons/icon128.png` | 128×128 | Chrome: store icon. |
+
+Behaviour gallery (`gallery/`, 1280×800, captions built in; `npm run gallery`). Chrome takes at
+most 5 screenshots: `screenshot-1-graph`, `screenshot-2-menu`, `gallery/01-ends-vs-all`,
+`gallery/03-domain-ends` and `gallery/04-curve-types` make a good set. AMO takes more, so add the rest
+there.
+
+| File | Shows |
+| --- | --- |
+| `gallery/01-ends-vs-all.png` | Ends and All side by side |
+| `gallery/02-asymptotes.png` | Arrows on every arm of `3/(x²−4)` and `tan x` |
+| `gallery/03-domain-ends.png` | Open and closed dots, including ends at −4/3 and 2π |
+| `gallery/04-curve-types.png` | `x = g(y)`, polar and parametric curves |
+| `gallery/05-sizes.png` | Arrow and dot sizes following the line width |
+| `gallery/06-sliders.png` | The same curve at two slider values |
 
 ## Chrome Web Store (developer dashboard)
 
