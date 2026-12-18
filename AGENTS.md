@@ -7,7 +7,7 @@ it is built the way it is, and how to build, test and release it. User-facing do
 ## What it is
 
 A Manifest V3 browser extension for Chrome (111+) and Firefox (140+, Android 142+) that adds
-per-curve arrowheads and open/closed end dots to graphs in desmos.com/calculator. Version 0.1.
+per-curve arrowheads and open/closed end dots to graphs in desmos.com/calculator.
 
 ## Layout
 
@@ -148,7 +148,7 @@ The public API parts used are `Calc.getState/setState`, `setExpression(s)`, `get
   `data_collection_permissions` in the manifest and the README's privacy section.
 - Keep the extension's edits out of undo (use `quiet()`), and keep the `arw_` ids and label
   format compatible (see above).
-- Treat this as version 0.1 of a new project: don't add notes about earlier versions or other
+- Treat this as a new project: don't add notes about earlier versions or other
   ways of running the code.
 
 ## Build
@@ -202,7 +202,7 @@ For a quick manual check in the page console: `desmosArrows.set('<expression id>
 ## Release
 
 1. Bump `version` in `extension/manifest.json`. Both stores reject a version they have already
-   received. Keep `package.json`'s version in step and update the version in README.md.
+   received. Keep `package.json`'s version in step.
 2. `npm test`, then `npm run build`.
 3. Upload `dist/desmos_arrows_end_dots-<version>.zip` to the Chrome Web Store and to
    addons.mozilla.org. AMO may ask for source code; the extension has no build step, so the zip

@@ -1,6 +1,6 @@
 # Desmos Arrows & End Dots
 
-A browser extension for Chrome and Firefox (version 0.1) that adds, per curve, in the
+A browser extension for Chrome and Firefox that adds, per curve, in the
 [Desmos graphing calculator](https://www.desmos.com/calculator):
 
 - **arrowheads** where a graph leaves the screen, and
