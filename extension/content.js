@@ -589,16 +589,47 @@
   function refresh() { lastSig = ''; schedule(); }
 
   // ---------- style-menu controls ----------
-  const SVG = (body) => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
-  const ARCH = '<path d="M4.5 20 C 8 2, 16 2, 19.5 20"/>';
-  const END_HEADS = '<path d="M2.8 15.5 L4.5 20 L7.8 16.5"/><path d="M16.2 16.5 L19.5 20 L21.2 15.5"/>';
-  const ICONS = {
-    none: SVG(ARCH),
-    ends: SVG(ARCH + END_HEADS),
-    all: SVG('<path d="M2 3.5 H22" stroke-width="1" stroke-dasharray="1.5 2"/>' +
-      '<path d="M4.5 20 C 6 11, 7.5 7, 9.5 4.5"/><path d="M14.5 4.5 C 16.5 7, 18 11, 19.5 20"/>' +
-      '<path d="M5.6 5.6 L9.5 4.5 L8.4 8.4"/><path d="M18.4 5.6 L14.5 4.5 L15.6 8.4"/>' + END_HEADS),
-    dots: SVG('<path d="M6 18 L18 6"/><circle cx="5" cy="19" r="2.6" fill="currentColor"/><circle cx="19" cy="5" r="2.6" fill="white"/>'),
+  // Icons are built with DOM calls (no innerHTML): each is made once, then cloned for every use.
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  function svgIcon(size, view, attrs, shapes) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    const all = { viewBox: view, width: size, height: size, 'aria-hidden': 'true', ...attrs };
+    for (const [k, v] of Object.entries(all)) svg.setAttribute(k, v);
+    for (const [tag, a] of shapes) {
+      const el = document.createElementNS(SVG_NS, tag);
+      for (const [k, v] of Object.entries(a)) el.setAttribute(k, v);
+      svg.appendChild(el);
+    }
+    return svg;
+  }
+  const STROKE = { fill: 'none', stroke: 'currentColor', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' };
+  const btnIcon = (shapes) => svgIcon(20, '0 0 24 24', { ...STROKE, 'stroke-width': '1.8' }, shapes);
+  const ARCH = ['path', { d: 'M4.5 20 C 8 2, 16 2, 19.5 20' }];
+  const END_HEADS = [['path', { d: 'M2.8 15.5 L4.5 20 L7.8 16.5' }], ['path', { d: 'M16.2 16.5 L19.5 20 L21.2 15.5' }]];
+  let icons = null;   // built on first use, when the page's document is ready
+  const ICON = (key) => {
+    if (!icons) icons = {
+      none: btnIcon([ARCH]),
+      ends: btnIcon([ARCH, ...END_HEADS]),
+      all: btnIcon([
+        ['path', { d: 'M2 3.5 H22', 'stroke-width': '1', 'stroke-dasharray': '1.5 2' }],
+        ['path', { d: 'M4.5 20 C 6 11, 7.5 7, 9.5 4.5' }], ['path', { d: 'M14.5 4.5 C 16.5 7, 18 11, 19.5 20' }],
+        ['path', { d: 'M5.6 5.6 L9.5 4.5 L8.4 8.4' }], ['path', { d: 'M18.4 5.6 L14.5 4.5 L15.6 8.4' }],
+        ...END_HEADS,
+      ]),
+      dots: btnIcon([
+        ['path', { d: 'M6 18 L18 6' }],
+        ['circle', { cx: '5', cy: '19', r: '2.6', fill: 'currentColor' }],
+        ['circle', { cx: '19', cy: '5', r: '2.6', fill: 'white' }],
+      ]),
+      arrowSize: svgIcon(13, '0 0 14 14', { ...STROKE, 'stroke-width': '1.6' },
+        [['path', { d: 'M3 11 L11 3' }], ['path', { d: 'M5 3 H11 V9' }]]),
+      dotSize: svgIcon(13, '0 0 14 14', {}, [
+        ['circle', { cx: '4', cy: '10', r: '2', fill: 'currentColor' }],
+        ['circle', { cx: '9.5', cy: '5', r: '3.6', fill: 'currentColor' }],
+      ]),
+    };
+    return icons[key].cloneNode(true);
   };
   const TITLES = {
     none: 'No arrows (default)',
@@ -637,7 +668,10 @@
     b.setAttribute('aria-label', TITLES[key]);
     b.title = TITLES[key];
     b.dataset.key = key;
-    b.innerHTML = `<div class="dcg-segmented-control-interior dcg-do-not-blur">${ICONS[key]}</div>`;
+    const inner = document.createElement('div');
+    inner.className = 'dcg-segmented-control-interior dcg-do-not-blur';
+    inner.appendChild(ICON(key));
+    b.appendChild(inner);
     return b;
   }
 
@@ -679,10 +713,6 @@
   }
 
   // ---------- size inputs (under the line width) ----------
-  const SIZE_ICONS = {
-    arrowSize: '<svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11 L11 3"/><path d="M5 3 H11 V9"/></svg>',
-    dotSize: '<svg viewBox="0 0 14 14" width="13" height="13"><circle cx="4" cy="10" r="2" fill="currentColor"/><circle cx="9.5" cy="5" r="3.6" fill="currentColor"/></svg>',
-  };
   const SIZE_TITLES = {
     arrowSize: 'Arrow size (px). Leave blank to scale with the line width.',
     dotSize: 'End-dot size. Leave blank to scale with the line width.',
@@ -699,7 +729,10 @@
     row.dataset.id = String(id);
     row.dataset.key = key;
     row.title = SIZE_TITLES[key];
-    row.innerHTML = `<span class="arw-size-icon">${SIZE_ICONS[key]}</span>`;
+    const icon = document.createElement('span');
+    icon.className = 'arw-size-icon';
+    icon.appendChild(ICON(key));
+    row.appendChild(icon);
     const input = document.createElement('input');
     input.type = 'text';
     input.inputMode = 'decimal';

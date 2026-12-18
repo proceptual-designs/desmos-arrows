@@ -1,0 +1,20 @@
+{
+  "name": "desmos-arrows",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Browser extension: arrowheads and end dots for Desmos graphs (development tools only; the extension itself needs no build).",
+  "type": "module",
+  "scripts": {
+    "lint": "web-ext lint",
+    "build": "web-ext lint && web-ext build --overwrite-dest",
+    "test": "node tests/browser-test.mjs"
+  },
+  "webExt": {
+    "sourceDir": "extension",
+    "artifactsDir": "dist"
+  },
+  "devDependencies": {
+    "puppeteer-core": "^26.3.0",
+    "web-ext": "^10.10.0"
+  }
+}

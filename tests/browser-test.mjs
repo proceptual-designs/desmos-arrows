@@ -1,0 +1,141 @@
+// Loads the extension into a fresh, temporary profile of Chrome and/or Firefox and checks it on
+// desmos.com/calculator: arrows, end dots, the secret folder, the style-menu controls and undo.
+// usage: npm test                      (both browsers)
+//        node tests/browser-test.mjs chrome|firefox
+// Browser paths can be set with CHROME_PATH and FIREFOX_PATH. Screenshots go to tests/screenshots.
+import puppeteer from 'puppeteer-core';
+import { mkdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const EXT = fileURLToPath(new URL('../extension', import.meta.url));
+const OUT = fileURLToPath(new URL('./screenshots', import.meta.url));
+mkdirSync(OUT, { recursive: true });
+const PATHS = {
+  chrome: process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  firefox: process.env.FIREFOX_PATH || 'C:/Program Files/Mozilla Firefox/firefox.exe',
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function run(which) {
+const EXE = PATHS[which];
+const results = [];
+const check = (name, ok, info = '') => results.push(`${ok ? 'PASS' : 'FAIL'}  ${name}${info ? '  (' + info + ')' : ''}`);
+
+const opts = { browser: which, executablePath: EXE, headless: true, defaultViewport: { width: 1400, height: 900 } };
+if (which === 'firefox') opts.args = ['--new-instance'];
+if (which === 'chrome') Object.assign(opts, { pipe: true, enableExtensions: [EXT] });
+// Windows sometimes refuses to start a browser for a moment (spawn EBUSY), so retry the launch
+let browser;
+for (let i = 1; !browser; i++) {
+  try { browser = await puppeteer.launch(opts); }
+  catch (e) { if (i === 3) throw e; console.warn(`${which}: launch failed (${e.code || e.message.split('\n')[0]}), retrying`); await sleep(3000); }
+}
+try {
+  if (which === 'firefox') await browser.installExtension(EXT);
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('console', (m) => { if (m.type() === 'error' && /arrow|arw/i.test(m.text())) errors.push(m.text()); });
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await page.goto('https://www.desmos.com/calculator', { waitUntil: 'load', timeout: 60000 });
+  await page.waitForFunction(() => typeof Calc !== 'undefined' && Calc.controller, { timeout: 60000 });
+  const loaded = await page.waitForFunction(() => window.desmosArrows, { timeout: 15000 }).then(() => true, () => false);
+  check('extension content script runs on the page', loaded);
+  if (!loaded) throw new Error('extension not loaded');
+  const attrs = await page.evaluate(() => ({ ...document.documentElement.dataset }));
+  check('settings reach the page from storage', attrs.arwHideFolder === '1' && attrs.arwDelay === '50', JSON.stringify(attrs));
+
+  // arrows and dots
+  const r = await page.evaluate(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    Calc.setBlank();
+    Calc.setExpression({ id: 't1', latex: 'y=\\frac{1}{x}' });
+    Calc.setExpression({ id: 't2', latex: 'y=\\sqrt{x}\\left\\{x<4\\right\\}' });
+    await sleep(500);
+    desmosArrows.set('t1', { arrows: 'ends', dots: false });
+    desmosArrows.set('t2', { arrows: 'none', dots: true });
+    await sleep(2500);
+    const l = Calc.getState().expressions.list, get = (id) => l.find((e) => e.id === id) || {};
+    return {
+      arrowsT1: (get('arw_a_t1').latex || '').includes('polygon'),
+      dotsT2: [get('arw_c_t2').latex || '', get('arw_o_t2').latex || ''],
+      folderSecret: get('arw_folder').secret === true,
+      foldersInList: document.querySelectorAll('.dcg-expressionfolder').length,
+    };
+  });
+  check('arrowheads generated for y = 1/x (Ends)', r.arrowsT1);
+  check('end dots generated for sqrt(x), x < 4', !!(r.dotsT2[0] || r.dotsT2[1]), 'closed: ' + (r.dotsT2[0] ? 'yes' : 'no') + ', open: ' + (r.dotsT2[1] ? 'yes' : 'no'));
+  check('folder is secret and left out of the list', r.folderSecret && r.foldersInList === 0);
+  await page.mouse.move(5, 5);
+  await page.screenshot({ path: `${OUT}/${which}-graph.png` });
+
+  // style menu: open it for t1, check the injected controls and their icons
+  const icon = await page.$('.dcg-expressionitem[expr-id="t1"] .dcg-expression-icon-container, .dcg-expressionitem[expr-id="t1"] .dcg-tab');
+  let menu = false;
+  if (icon) {
+    const box = await icon.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down(); await sleep(800); await page.mouse.up();   // long-press opens the style menu
+    menu = await page.waitForSelector('.arw-controls', { timeout: 4000 }).then(() => true, () => false);
+  }
+  check('style menu opens and gets the add-on controls', menu, icon ? '' : 'expression icon not found');
+  if (menu) {
+    await sleep(300);
+    const m = await page.evaluate(() => {
+      const btns = [...document.querySelectorAll('.arw-controls .dcg-segmented-control-btn')];
+      const rows = [...document.querySelectorAll('.arw-size-row')];
+      const iconOk = (el) => { const s = el.querySelector('svg'); const b = s && s.getBBox(); return !!s && s.namespaceURI.endsWith('svg') && b.width > 0 && b.height > 0; };
+      return {
+        buttons: btns.map((b) => b.dataset.key + (b.classList.contains('dcg-selected') ? '*' : '')).join(' '),
+        buttonIcons: btns.every(iconOk), rows: rows.length, rowIcons: rows.every(iconOk),
+      };
+    });
+    check('four buttons, "ends" selected', m.buttons === 'none ends* all dots', m.buttons);
+    check('button icons are real SVG and draw', m.buttonIcons);
+    check('two size rows with icons that draw', m.rows === 2 && m.rowIcons);
+    const menuEl = await page.$('.dcg-expressions-options-menu');
+    await menuEl.screenshot({ path: `${OUT}/${which}-menu.png` });
+    await page.click('.arw-controls .dcg-segmented-control-btn[data-key="all"]');
+    await sleep(1500);
+    const after = await page.evaluate(() => ({
+      sel: [...document.querySelectorAll('.arw-controls .dcg-selected')].map((b) => b.dataset.key).join(' '),
+      label: (Calc.getState().expressions.list.find((e) => e.id === 'arw_x_t1') || {}).label,
+    }));
+    check('clicking "All" updates the menu and the saved setting', after.sel === 'all' && /arrows=all/.test(after.label || ''), after.sel);
+    await page.keyboard.press('Escape');
+    await page.mouse.click(1000, 450);
+    await sleep(500);
+  }
+
+  // undo: two edits, two undos, the add-on's own edits must not get in the way
+  await page.evaluate(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    Calc.setState(Calc.getState()); await sleep(1500);            // clear undo history
+    Calc.setExpression({ id: 't3', latex: 'y=x^2' }); await sleep(800);
+    Calc.setExpression({ id: 't4', latex: 'y=x^3' }); await sleep(800);
+  });
+  const mod = 'Control';
+  const ids = () => page.evaluate(() => Calc.getState().expressions.list.filter((e) => /^t\d$/.test(e.id)).map((e) => e.id).join(' '));
+  const before = await ids();
+  await page.mouse.click(1000, 450);
+  for (let i = 0; i < 2; i++) { await page.keyboard.down(mod); await page.keyboard.press('z'); await page.keyboard.up(mod); await sleep(1200); }
+  const afterUndo = await ids();
+  check('Ctrl+Z undoes the two edits, with arrows on', before === 't1 t2 t3 t4' && afterUndo === 't1 t2', `${before} -> ${afterUndo}`);
+
+  check('no errors from the add-on in the console', errors.length === 0, errors.slice(0, 3).join(' | '));
+} catch (e) {
+  results.push('ERROR ' + (e && e.message));
+} finally {
+  await browser.close();
+}
+console.log(`\n${which}`);
+console.log(results.join('\n'));
+return results.every((r) => r.startsWith('PASS'));
+}
+
+const browsers = process.argv.length > 2 ? process.argv.slice(2) : ['chrome', 'firefox'];
+let ok = true;
+for (const b of browsers) {
+  if (!PATHS[b]) { console.error(`unknown browser: ${b}`); process.exit(2); }
+  ok = (await run(b)) && ok;
+}
+process.exit(ok ? 0 : 1);

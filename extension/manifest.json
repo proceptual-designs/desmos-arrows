@@ -4,6 +4,18 @@
   "version": "0.1.0",
   "description": "Per-curve arrowheads where a Desmos graph leaves the screen (None / Ends / All) and open or closed dots where a graph ends.",
   "minimum_chrome_version": "111",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "desmos-arrows@proceptual.dev",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": ["none"]
+      }
+    },
+    "gecko_android": {
+      "strict_min_version": "142.0"
+    }
+  },
   "permissions": ["storage"],
   "icons": {
     "16": "icons/icon16.png",
