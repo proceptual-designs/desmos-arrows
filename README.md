@@ -1,0 +1,75 @@
+# Desmos Arrows & End Dots
+
+A browser extension for Chrome and Firefox (version 0.1) that adds, per curve, in the
+[Desmos graphing calculator](https://www.desmos.com/calculator):
+
+- **arrowheads** where a graph leaves the screen, and
+- **open or closed dots** where a graph ends (closed if the end point is included, open if not).
+
+## Install
+
+### Chrome, Edge or another Chromium browser (version 111 or later)
+
+1. Put this repository's `extension` folder somewhere it can stay (the browser loads it from
+   that folder each time).
+2. Open `chrome://extensions`, switch on **Developer mode** (top right), click **Load unpacked**
+   and choose the `extension` folder (the one that contains `manifest.json`).
+3. Reload any open Desmos calculator tabs.
+
+### Firefox (version 140 or later)
+
+1. Open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…** and choose
+   `manifest.json` in the `extension` folder.
+2. Reload any open Desmos calculator tabs.
+
+A temporary add-on is removed when Firefox closes. To keep it installed, it has to be signed by
+Mozilla (addons.mozilla.org).
+
+## Use
+
+Open a curve's style menu in desmos.com/calculator. Under the line style:
+
+- **Arrows:** None (default) / Ends / All
+  - *Ends:* only where a branch of the graph leaves for good (the ends of a branch, asymptotes).
+  - *All:* everywhere the graph leaves the screen.
+- **End dots:** on or off.
+
+Under the line width:
+
+- **Arrow size** (px) and **dot size**. Leave blank to scale with the line width.
+
+Settings are saved with the graph. The generated arrows and dots live in an
+"Arrows & end dots (add-on)" folder.
+
+## Extension settings
+
+Click the extension's icon in the toolbar.
+
+- **Hide the add-on's folder** (on by default): makes the folder a Desmos "secret" folder, so it
+  is left out of the expression list. Arrows and dots still draw, and the folder stays hidden in
+  saved graphs, even for people without the extension.
+- **Redraw delay** (default 50 ms): how often arrows and dots are redrawn while you pan, zoom or
+  drag a slider. Raise it if a large graph becomes sluggish.
+
+## Updating
+
+Replace the files in the `extension` folder, then reload the extension: the reload icon on its
+card in `chrome://extensions`, or **Reload** in Firefox's `about:debugging` page.
+
+## Privacy
+
+The extension only asks for storage (to keep its two settings) and collects no data. It runs
+only on `www.desmos.com/calculator` pages.
+
+## Development
+
+Needs Node.js; run `npm install` once.
+
+| Command         | What it does |
+| --------------- | ------------ |
+| `npm run lint`  | Checks the extension with Mozilla's add-on linter. |
+| `npm run build` | Lints, then makes the store zip in `dist/`. The same zip suits the Chrome Web Store and addons.mozilla.org; it holds only the files in `extension`. |
+| `npm test`      | Loads the extension into fresh Chrome and Firefox profiles and checks it on desmos.com (screenshots in `tests/screenshots`). |
+
+Bump `version` in `extension/manifest.json` before each store upload. See [AGENTS.md](AGENTS.md)
+for how the extension works and the rules for changing it.

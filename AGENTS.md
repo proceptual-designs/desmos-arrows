@@ -1,0 +1,210 @@
+# AGENTS.md
+
+Notes for anyone (people or coding agents) changing this repository: how the extension works, why
+it is built the way it is, and how to build, test and release it. User-facing documentation is in
+[README.md](README.md).
+
+## What it is
+
+A Manifest V3 browser extension for Chrome (111+) and Firefox (140+, Android 142+) that adds
+per-curve arrowheads and open/closed end dots to graphs in desmos.com/calculator. Version 0.1.
+
+## Layout
+
+```
+extension/            everything that ships; this folder is the extension and the zip's contents
+  manifest.json       one manifest for both browsers
+  bridge.js           isolated-world content script: reads settings from storage, passes them on
+  content.js          main-world content script: all the logic (about 830 lines, one IIFE)
+  popup.html/.js      toolbar popup: "Hide the add-on's folder" and "Redraw delay"
+  icons/              16, 32, 48, 128 px
+tests/browser-test.mjs  end-to-end test in real Chrome and Firefox (Puppeteer)
+package.json          dev tooling only: web-ext and puppeteer-core; the extension has no build step
+dist/                 build output (git-ignored)
+```
+
+The shipped files must stay in `extension/`. Chrome's "Load unpacked" refuses any folder that
+contains a file or folder name starting with `_`, and `node_modules` has dozens, so the extension
+cannot live at the repository root next to the tooling.
+
+## How it works
+
+### Two content scripts
+
+- `content.js` runs with `"world": "MAIN"` because it needs the page's own `Calc` object (the
+  Desmos calculator API). Main-world scripts have no access to extension APIs.
+- `bridge.js` runs in the isolated world, reads the two settings with `chrome.storage.sync`, and
+  passes them to the page as `data-arw-hide-folder` and `data-arw-delay` attributes on `<html>`.
+  It also listens for changes, so a toggle in the popup reaches open tabs immediately.
+  `content.js` watches those attributes with a `MutationObserver`.
+- `"world": "MAIN"` sets the minimum browser versions (Chrome 111, Firefox 128). Firefox's
+  minimum is 140 (142 on Android) because that is where `data_collection_permissions` is read.
+
+### Desmos does the maths; the extension does the geometry
+
+The extension never parses or evaluates maths itself. For each enabled curve it adds:
+
+- a hidden list `X_{arw<id>}` that it fills with the sample points it wants, and
+- one or two `Calc.HelperExpression`s of the form `[expr for x = X]`, which Desmos evaluates.
+
+Each request is tagged: the list is `join([nonce], samples)` and the helper returns the nonce as
+its last element, so a stale result is never mistaken for the current one (`sampleRaw`). Lists are
+sent in chunks of 9000 because Desmos lists hold at most 10000 entries.
+
+`parseCurve` recognises `y = f(x)`, `x = g(y)`, `r = f(θ)`, parametric `(x(t), y(t))`, named
+functions `f(x) = …` and bare expressions in `x`. Implicit curves, inequalities and points are
+skipped.
+
+`computeCurve` then works in pixel space:
+
+- **Edge crossings:** a coarse sample (1500 points across the screen, or 4000 across the domain
+  for parametric and polar curves), refined with a fine sample in each crossing interval.
+- **Arrowheads:** back along the tangent from the crossing, then out to each side, drawn as
+  `polygon(A, tip, B, tip)`. The tip is inset from the screen edge by a margin plus half the line
+  width. Sizes scale with line width unless the user sets one.
+- **Ends vs All:** branches are split at undefined points and at asymptotes. An off-screen
+  excursion is an asymptote if its peak keeps growing as it is zoomed into (`zoomLevels`,
+  `unboundedPx`). "Ends" draws arrows only where a branch leaves for good; "All" draws one at
+  every exit.
+- **End dots:** each domain end is found by bisection, then snapped to the simplest nearby number
+  (a fraction, a fraction of π, or the square root of a fraction). Desmos evaluates the curve
+  there: defined means a closed dot, undefined an open dot.
+
+All tuning constants are in `CFG` at the top of `content.js`, and are exposed in the console as
+`desmosArrows.CFG`.
+
+### What the extension writes into the graph
+
+- Every generated expression has an id starting `arw_`. All live in one folder (`arw_folder`)
+  with a text note (`arw_note`) that tells people not to edit them. Per curve: `arw_x_<id>`
+  (the hidden sample list, which also stores the settings), `arw_a_<id>` (arrow polygons),
+  `arw_c_<id>` (closed dots) and `arw_o_<id>` (open dots).
+- **Settings are saved in the graph**, in the label of `arw_x_<id>`:
+  `arrows=none|ends|all;dots=0|1[;as=<arrow px>][;ds=<dot size>]`. This is a stored format:
+  graphs already saved depend on it, so only ever extend it compatibly.
+- **The `arw_` ids and the label format are permanent.** Renaming them would orphan the
+  generated expressions in every saved graph.
+- The drawings stay in the saved graph as plain expressions, so a shared graph still shows the
+  arrows and dots, as last drawn, to people without the extension.
+- **"Hide the add-on's folder"** sets the folder's `secret` flag. Desmos leaves secret folders out
+  of the expression list, but shows them when its author features are on
+  (`Calc.settings.authorFeatures`), which is probably the case for a logged-in user editing their
+  own graph. This has not been checked while logged in.
+
+### Keeping out of the user's way
+
+- **Undo:** every edit the extension makes goes through `quiet()`, which wraps it in Desmos's
+  `controller.pushWithHistoryReplacement()` / `popWithHistoryReplacement()` so it never becomes
+  an undo step. Ctrl+Z must only ever undo the user's own edits; `npm test` checks this.
+- **Structure vs content:** `update()` compares the expected list of `arw_` expressions (ids,
+  order, folder membership, secret flag) with the graph. Only if they differ does it rebuild the
+  structure with one `Calc.setState` (`rebuild`). Otherwise it changes only the expressions whose
+  values changed, with `Calc.setExpressions`.
+- **Open menus:** `setState` closes an open style menu, so a rebuild is deferred while one is open
+  (`pendingRebuild`) and runs when it closes.
+- **Redraw throttle:** redraws are throttled, not debounced. While you pan or drag a slider the
+  arrows keep up, redrawing at most once per delay (popup setting, default 50 ms). Each redraw
+  reads the latest state, and a redraw is skipped when nothing relevant changed (`signature()`).
+
+### The style-menu controls
+
+`injectMenu` (run from a `MutationObserver`, throttled to one call per animation frame) finds the
+open style menu and adds the controls, reusing Desmos's own classes (`dcg-segmented-control-*`,
+`dcg-iconed-mathquill-row`, `dcg-do-not-blur`) so they look and behave like native ones. Every
+added element has the class `arw-owned`.
+
+- **Icons are built with DOM calls, never `innerHTML`.** Each icon is described as data, built once
+  with `createElementNS` and cloned for each use. addons.mozilla.org flags `innerHTML`
+  assignments; this is also faster.
+- The size inputs stop key events from reaching Desmos, which would otherwise treat typing as
+  calculator input.
+
+### Desmos internals the extension depends on
+
+These are not part of the public Desmos API and can change without notice. When something
+breaks after a Desmos update, look here first:
+
+- `Calc.controller.pushWithHistoryReplacement` / `popWithHistoryReplacement` (undo suppression;
+  if missing, edits still work but would enter the undo history)
+- `Calc.controller.getOpenItemMenu()` (which curve's menu is open)
+- `Calc.expressionAnalysis` (skip curves with errors)
+- CSS classes: `.dcg-expressions-options-menu`, `.dcg-line-segmented-option`,
+  `.dcg-options-right-side`, `.dcg-line-thickness-row`
+
+The public API parts used are `Calc.getState/setState`, `setExpression(s)`, `getExpressions`,
+`HelperExpression`, `graphpaperBounds`, `observe` and `observeEvent`.
+
+## Rules for changes
+
+- **One codebase, one manifest, both browsers.** Use only APIs both support (`chrome.*` works in
+  Firefox). Firefox ignores `minimum_chrome_version` and Chrome ignores
+  `browser_specific_settings`. Neither shows anything to store users, so don't generate
+  per-browser manifests.
+- **The Firefox add-on ID `desmos-arrows@proceptual.dev` must never change**: it identifies the
+  add-on on addons.mozilla.org and keys its stored settings.
+- No `innerHTML` (or `outerHTML`, `insertAdjacentHTML`); `npm run lint` must stay at 0 warnings.
+- No new permissions without a strong reason. The extension asks only for `storage` and runs
+  only on `https://www.desmos.com/calculator*`. If it ever collects data, update
+  `data_collection_permissions` in the manifest and the README's privacy section.
+- Keep the extension's edits out of undo (use `quiet()`), and keep the `arw_` ids and label
+  format compatible (see above).
+- Treat this as version 0.1 of a new project: don't add notes about earlier versions or other
+  ways of running the code.
+
+## Build
+
+```
+npm install        # once
+npm run lint       # Mozilla's add-on linter (web-ext lint) on extension/
+npm run build      # lint, then dist/desmos_arrows_end_dots-<version>.zip
+```
+
+The `webExt` key in `package.json` points `web-ext` at `extension/` and `dist/`. The zip contains
+exactly the files in `extension/` and is uploaded unchanged to both the Chrome Web Store and
+addons.mozilla.org.
+
+## Test
+
+```
+npm test                               # both browsers
+node tests/browser-test.mjs chrome     # one browser
+```
+
+The test starts the installed Chrome and Firefox headless, each with a new temporary profile, and
+loads the extension. In Chrome it uses Puppeteer's `enableExtensions`; in Firefox,
+`browser.installExtension`. It then opens desmos.com/calculator (so it needs a network connection)
+and checks 12 things in each browser:
+
+- the extension runs and its settings arrive
+- arrowheads for `y = 1/x` with Ends
+- a closed dot at (0, 0) and an open dot at (4, 2) for `√x` with `x < 4`
+- the folder is secret and not in the expression list
+- the style menu opens (by long-pressing the expression icon) and has the four buttons and two
+  size rows, with icons that render
+- clicking "All" updates the menu and the label saved in the graph
+- two edits are undone by exactly two real Ctrl+Z presses
+- no add-on errors in the console
+
+It exits non-zero if any check fails. Screenshots go to `tests/screenshots/` (git-ignored).
+
+- Browser paths default to the standard Windows install locations. Override them with
+  `CHROME_PATH` and `FIREFOX_PATH`.
+- On Windows, Firefox occasionally fails to start (`spawn EBUSY`); the test retries the launch up
+  to three times.
+- Desmos ignores undo clicks sent from a script (`element.click()`), so undo must be tested with
+  real input (Puppeteer keyboard or mouse).
+- The tests run logged out, so they do not cover author mode or saving a graph to an account.
+
+For a quick manual check in the page console: `desmosArrows.set('<expression id>', {arrows:
+'ends', dots: true})` turns a curve on, `desmosArrows.refresh()` forces a redraw, and
+`desmosArrows.settings` holds the per-curve settings.
+
+## Release
+
+1. Bump `version` in `extension/manifest.json`. Both stores reject a version they have already
+   received. Keep `package.json`'s version in step and update the version in README.md.
+2. `npm test`, then `npm run build`.
+3. Upload `dist/desmos_arrows_end_dots-<version>.zip` to the Chrome Web Store and to
+   addons.mozilla.org. AMO may ask for source code; the extension has no build step, so the zip
+   is the source.
+4. Commit and tag the release (`v<version>`).
