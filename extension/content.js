@@ -158,21 +158,24 @@
 
   // ---------- evaluation slots ----------
   const slots = new Map();
-  let generation = 0, nonce = 0;
+  let generation = 0, nonce = 0, slotSeq = 0;
 
   function slotFor(id, curve, dens) {
-    const key = `${generation}|${curve.kind}|${curve.ex}|${dens.join('|')}`;
+    const key = `${generation}|${curve.kind}|${curve.ex}|${dens.map((d) => d.d).join('|')}`;
     let s = slots.get(id);
     if (s && s.key === key) return s;
     if (s) dropSlot(id);
     const n = idsFor(id);
-    const hl = helperLatex(curve.kind, curve.ex, n.v);
+    // a list variable of its own: Desmos can't remove a HelperExpression, so the old slot's helpers
+    // stay in the graph; with their list gone they fail at once instead of re-evaluating every sample
+    const v = n.v.replace(/\}$/, `n${++slotSeq}}`);
+    const hl = helperLatex(curve.kind, curve.ex, v);
     s = {
-      key, xId: n.x, v: n.v, fails: 0, dead: false,
+      key, xId: n.x, v, fails: 0, dead: false,
       hx: hl.x ? Calc.HelperExpression({ latex: hl.x }) : null,
       hy: hl.y ? Calc.HelperExpression({ latex: hl.y }) : null,
       // each denominator, evaluated at the same points as the curve (for finding holes)
-      hd: dens.map((d) => Calc.HelperExpression({ latex: listOf(`\\left(${d}\\right)`, VAR[curve.kind], n.v) })),
+      hd: dens.map((d) => Calc.HelperExpression({ latex: listOf(`\\left(${d.d}\\right)`, VAR[curve.kind], v) })),
     };
     slots.set(id, s);
     return s;
@@ -190,15 +193,20 @@
 
   function sampleRaw(slot, sLatex, n) {
     const tag = ++nonce;
-    const wait = (h) => new Promise((resolve) => {
+    // after: a denominator helper is given only a moment more than the curve's own helpers (one
+    // that Desmos can't evaluate, such as one using a sum's index, must not hold up the redraw)
+    const wait = (h, after) => new Promise((resolve) => {
       if (!h) return resolve(null);
       let done = false;
       const ok = () => { const v = h.listValue; return v && v.length === n + 1 && v[n] === tag; };
       const fin = (v) => { if (done) return; done = true; clearTimeout(t); h.unobserve('listValue'); resolve(v); };
-      const t = setTimeout(() => fin(ok() ? h.listValue.slice(0, n) : undefined), CFG.timeoutMs);
+      const give = () => fin(ok() ? h.listValue.slice(0, n) : undefined);
+      const t = setTimeout(give, CFG.timeoutMs);
+      if (after) after.then(() => setTimeout(give, 250));
       h.observe('listValue', () => { if (ok()) fin(h.listValue.slice(0, n)); });
     });
-    const p = Promise.all([wait(slot.hx), wait(slot.hy), ...slot.hd.map(wait)]);
+    const main = Promise.all([wait(slot.hx), wait(slot.hy)]);
+    const p = Promise.all([main, ...slot.hd.map((h) => wait(h, main))]).then(([xy, ...d]) => [...xy, ...d]);
     quiet(() => Calc.setExpression({
       id: slot.xId,
       latex: `${slot.v}=\\operatorname{join}\\left(\\left[${tag}\\right],${sLatex}\\right)`,
@@ -248,10 +256,12 @@
     if (isFinite(v)) return Promise.resolve(v);
     let h = numHelpers.get(latex);
     if (!h) { h = Calc.HelperExpression({ latex }); numHelpers.set(latex, h); }
+    // once a value has had its first full wait, it isn't waited for again (one that isn't a
+    // number would otherwise hold up every redraw by a second)
     return new Promise((res) => {
-      if (isFinite(h.numericValue)) return res(h.numericValue);
-      const t = setTimeout(() => { h.unobserve('numericValue'); res(h.numericValue); }, 1000);
-      h.observe('numericValue', () => { clearTimeout(t); h.unobserve('numericValue'); res(h.numericValue); });
+      if (isFinite(h.numericValue) || h.arwWaited) return res(h.numericValue);
+      const t = setTimeout(() => { h.unobserve('numericValue'); h.arwWaited = true; res(h.numericValue); }, 1000);
+      h.observe('numericValue', () => { clearTimeout(t); h.unobserve('numericValue'); h.arwWaited = true; res(h.numericValue); });
     });
   }
   async function domainOf(curve) {
@@ -298,12 +308,16 @@
     return out;
   }
   const CMP = /^(?:\\le(?:q)?(?![A-Za-z])|\\ge(?:q)?(?![A-Za-z])|\\lt(?![A-Za-z])|\\gt(?![A-Za-z])|<|>|=)/;
-  async function boundsOf(latex) {
+  // The names in LaTeX: commands (\\frac, \\theta), \\operatorname{…}, and letters with any subscript
+  // (x, x_{1}). Desmos names are single letters, so "kx" is k times x.
+  const TOK = /\\operatorname\{[^{}]*\}|\\[A-Za-z]+(?:_\{[^{}]*\}|_[A-Za-z0-9])?|[A-Za-z](?:_\{[^{}]*\}|_[A-Za-z0-9])?/g;
+  const usesVar = (latex, v) => (latex.match(TOK) || []).includes(v);
+  async function boundsOf(latex, v) {
     const ops = new Set();
     for (const m of latex.matchAll(/\\left\\\{([\s\S]*?)\\right\\\}/g)) {
       for (const part of splitTop(m[1], /^[,:]/)) {
         const sides = splitTop(part, CMP);
-        if (sides.length > 1) sides.forEach((t) => { t = t.trim(); if (t && !/(^|[^A-Za-z\\])([xyt]|\\theta)([^A-Za-z]|$)/.test(t)) ops.add(t); });
+        if (sides.length > 1) sides.forEach((t) => { t = t.trim(); if (t && !usesVar(t, v)) ops.add(t); });
       }
     }
     const vals = await Promise.all([...ops].map(evalNum));
@@ -336,20 +350,27 @@
   const gcd = (p, q) => { while (q) [p, q] = [q, p % q]; return p; };
   function niceNumbers(a, b, max) {
     const out = [], w = b - a;
+    // each integer n in [lo, hi], counted with a separate counter: far from 0, n + 1 can round
+    // back to n, and n++ would never end; a range with far too many is skipped
+    const ints = (lo, hi, fn) => {
+      lo = Math.ceil(lo); hi = Math.floor(hi);
+      if (!(hi - lo <= 4 * max)) return;
+      for (let i = 0; i <= hi - lo; i++) fn(lo + i);
+    };
     const q = Math.min(60, Math.floor(Math.sqrt(max / (0.31 * w))));
     if (q >= 1) {
       for (let d = 1; d <= q; d++)
-        for (let n = Math.ceil(a * d); n <= Math.floor(b * d); n++) if (gcd(Math.abs(n), d) === 1) out.push(n / d);
+        ints(a * d, b * d, (n) => { if (gcd(Math.abs(n), d) === 1) out.push(n / d); });
     } else {
       const per = Math.pow(10, Math.ceil(Math.log10(w / max)));   // step 10, 100, ...
-      for (let n = Math.ceil(a / per); n <= Math.floor(b / per); n++) out.push(n * per);
+      ints(a / per, b / per, (n) => out.push(n * per));
     }
     // decimals on the view's own scale (0.73 when zoomed in on it); n / 10^k, not n * 10^-k,
     // so 0.73 is the same number Desmos reads from "0.73"
     const k = Math.ceil(Math.log10((3 * w) / max));
     if (k < 0) {
       const inv = Math.pow(10, -k);
-      for (let n = Math.ceil(a * inv); n <= Math.floor(b * inv); n++) out.push(n / inv);
+      ints(a * inv, b * inv, (n) => out.push(n / inv));
     }
     for (let n = 2; n <= 200; n++) {   // square roots
       const r = Math.sqrt(n);
@@ -359,8 +380,7 @@
     }
     for (const d of [1, 2, 3, 4, 6, 12]) {
       if ((w * d) / Math.PI > max / 3) break;
-      for (let n = Math.ceil((a * d) / Math.PI); n <= Math.floor((b * d) / Math.PI); n++)
-        if (n !== 0 && gcd(Math.abs(n), d) === 1) out.push((n * Math.PI) / d);
+      ints((a * d) / Math.PI, (b * d) / Math.PI, (n) => { if (n !== 0 && gcd(Math.abs(n), d) === 1) out.push((n * Math.PI) / d); });
     }
     return out;
   }
@@ -391,9 +411,11 @@
     return null;
   }
   const reEsc = (t) => t.replace(/[\\{}^$.*+?()[\]|]/g, '\\$&');
-  const uses = (v) => new RegExp(`(^|[^A-Za-z\\\\])${reEsc(v)}(?![A-Za-z])`);
-  const NAME = '[A-Za-z](?:_\\{?[A-Za-z0-9]+\\}?)?';
-  const DEF = new RegExp(`^(${NAME})\\\\left\\((${NAME}(?:,${NAME})*)\\\\right\\)=([\\s\\S]+)$`);
+  const SUB = '(?:_\\{[A-Za-z0-9]+\\}|_[A-Za-z0-9])?';
+  const NAME = `[A-Za-z]${SUB}`, PARAM = `(?:[A-Za-z]|\\\\[A-Za-z]+)${SUB}`;   // parameters may be Greek
+  const DEF = new RegExp(`^(${NAME})\\\\left\\((${PARAM}(?:,${PARAM})*)\\\\right\\)=([\\s\\S]+)$`);
+  // the variables a sum, product or list comprehension introduces (Σ_{n=1}…, for n = …)
+  const boundVars = (latex) => [...latex.matchAll(/\\(?:sum|prod)_\{([^{}=]+)=|\\operatorname\{for\}([^=]+)=/g)].map((m) => (m[1] || m[2]).trim());
   function functionDefs() {   // name -> { params, body } for every f(t) = … or g(a, b) = … in the graph
     const defs = new Map();
     for (const e of Calc.getExpressions()) {
@@ -402,13 +424,21 @@
     }
     return defs;
   }
-  function denominators(latex, v, defs = functionDefs(), depth = 0) {
-    const out = new Set(), has = uses(v);
-    const add = (d) => {
+  // each is { d, cond }: cond when it sits in a piecewise definition, where the branch it is in may
+  // not apply
+  function denominators(latex, v, defs = functionDefs(), depth = 0, cond = false) {
+    const out = new Map(), bound = boundVars(latex);
+    cond = cond || latex.includes('\\left\\{');
+    const add = (d, c = cond) => {
       const abs = d && paren(d, 0, '|');   // |u| is zero where u is, and u changes sign there
       if (abs && abs[1] === d.length) d = abs[0];
-      if (d && has.test(d)) out.add(d);
+      if (!d || !usesVar(d, v) || bound.some((b) => usesVar(d, b))) return;
+      out.set(d, { d, cond: c || (out.get(d) || {}).cond || false });
     };
+    // a name as a whole token: not the end of a command (\max) or of \operatorname{…}, not a
+    // subscript, and not followed by one (x_{1} is another name); a letter before it is a product
+    const at = (name) => new RegExp(name.startsWith('\\') ? `${reEsc(name)}(?![A-Za-z_])`
+      : `(?<!\\\\[A-Za-z]*|_\\{?|\\\\operatorname\\{[A-Za-z]*)${reEsc(name)}(?!_)`, 'g');
     for (let i = latex.indexOf('\\frac'); i >= 0; i = latex.indexOf('\\frac', i + 5)) {
       const top = group(latex, i + 5), bottom = top && group(latex, top[1]);
       if (bottom) add(bottom[0]);
@@ -417,7 +447,7 @@
       const p = paren(latex, i);
       if (p && latex.startsWith('^{-', p[1])) add(`\\left(${p[0]}\\right)`);
     }
-    for (const m of latex.matchAll(new RegExp(`(^|[^A-Za-z\\\\])${reEsc(v)}\\^\\{-`, 'g'))) add(v);
+    for (const m of latex.matchAll(at(v))) if (latex.startsWith('^{-', m.index + v.length)) add(v);
     for (const m of latex.matchAll(/\\(?:ln|log(?:_\{[^{}]*\}|_[A-Za-z0-9])?)(?=\\left\()/g)) {
       const p = paren(latex, m.index + m[0].length);
       if (p) add(p[0]);
@@ -429,19 +459,22 @@
     }
     if (depth < 2) {
       for (const [name, f] of defs) {
-        for (const m of latex.matchAll(new RegExp(`(^|[^A-Za-z\\\\])${reEsc(name)}(?=\\\\left\\()`, 'g'))) {
-          const p = paren(latex, m.index + m[0].length);
+        for (const m of latex.matchAll(at(name))) {
+          const p = paren(latex, m.index + name.length);
           if (!p) continue;
           const args = splitTop(p[0], /^,/);
           if (args.length !== f.params.length) continue;
-          // the definition's own trouble spots, with the call's arguments in place of its parameters
-          const re = new RegExp(`(^|[^A-Za-z\\\\])(${f.params.map(reEsc).join('|')})(?![A-Za-z0-9_])`, 'g');
-          const body = f.body.replace(re, (_, pre, q) => `${pre}\\left(${args[f.params.indexOf(q)]}\\right)`);
-          for (const d of denominators(body, v, defs, depth + 1)) add(d);
+          // the definition's own trouble spots, with the call's arguments in place of its
+          // parameters (token by token, so k t becomes k(arg) too)
+          const body = f.body.replace(TOK, (tk) => {
+            const j = f.params.indexOf(tk);
+            return j < 0 ? tk : `\\left(${args[j]}\\right)`;
+          });
+          for (const d of denominators(body, v, defs, depth + 1, cond)) add(d.d, d.cond);
         }
       }
     }
-    return [...out].slice(0, 8);
+    return [...out.values()].slice(0, 8);
   }
   // the 2m + 1 doubles nearest c (c itself and m either side)
   const F64 = new Float64Array(1), I64 = new BigInt64Array(F64.buffer);
@@ -461,7 +494,7 @@
     const lw = parseFloat(e.lineWidth) || CFG.defaultLW;
     const dens = st.dots ? denominators(e.latex, VAR[curve.kind]) : [];
     const slot = slotFor(en.id, curve, dens);
-    const bounds = st.dots ? await boundsOf(e.latex) : [];
+    const bounds = st.dots ? await boundsOf(e.latex, VAR[curve.kind]) : [];
 
     let a, b, N;
     if (curve.kind === 'fx') { a = V.L; b = V.R; N = CFG.coarseScreen; }
@@ -507,7 +540,10 @@
     const nCross = [];
     // a single undefined sample between defined ones (a sample that lands exactly on a hole) is
     // not a domain end: it is left to the hole check below
-    const lone = (k) => k > 0 && k < N && !fin(k) && fin(k - 1) && fin(k + 1);
+    // (on a parametric or polar curve, only if the samples either side are close together on the
+    // screen: they can be far apart, and a visible gap holding one sample is not a hole)
+    const lone = (k) => k > 0 && k < N && !fin(k) && fin(k - 1) && fin(k + 1) &&
+      (isX || isY || gap([C.x[k - 1], C.y[k - 1]], [C.x[k + 1], C.y[k + 1]]) < 2);
     const holes = [];
     for (let i = 0; i < N; i++) {
       const f0 = fin(i), f1 = fin(i + 1);
@@ -565,7 +601,8 @@
         consume(s, x, y) {
           if (stage === 'cand') {
             const n = cands.length;
-            const j = cands.findIndex((_, jj) => finite(x[jj], y[jj]));
+            // an inexact zero counts as undefined: Desmos evaluates just beside the true one
+            const j = cands.findIndex((c, jj) => finite(x[jj], y[jj]) && !inexact.has(c));
             if (j >= 0) closed.push([x[j], y[j]]);
             else {
               // an open dot only where the curve settles towards a limit (not in an oscillation
@@ -639,7 +676,14 @@
           if (!D) { this.done = true; return; }
           const z = s.findIndex((_, q) => D[q] === 0);
           if (z >= 0) { roots.push(s[z]); this.done = true; return; }
-          if (stage === 'exact') { roots.push(est); inexact.add(est); this.done = true; return; }
+          if (stage === 'exact') {
+            // no double where Desmos gets 0: a hole all the same, unless the curve is defined at
+            // every double tried and the denominator is in a piecewise definition, whose branch
+            // may not apply here
+            if (!dens[k].cond || s.some((_, q) => !finite(x[q], y[q]))) { roots.push(est); inexact.add(est); }
+            this.done = true;
+            return;
+          }
           if (mode === 'min') {
             let j = -1;
             for (let q = 0; q < s.length; q++) if (isFinite(D[q]) && (j < 0 || Math.abs(D[q]) < Math.abs(D[j]))) j = q;

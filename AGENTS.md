@@ -47,9 +47,12 @@ cannot live at the repository root next to the tooling.
 
 The extension never parses or evaluates maths itself. For each enabled curve it adds:
 
-- a hidden list `X_{arw<id>}` that it fills with the sample points it wants, and
+- a hidden list `X_{arw<id>n<k>}` that it fills with the sample points it wants, and
 - one or two `Calc.HelperExpression`s of the form `[expr for x = X]`, which Desmos evaluates.
 
+Desmos has no way to remove a `HelperExpression`, and one that is only unobserved is still
+evaluated, so each new slot (after the curve or a function it uses is edited) gets a list with a
+new name (`k`): the old helpers then refer to a list that no longer exists and cost nothing.
 Each request is tagged: the list is `join([nonce], samples)` and the helper returns the nonce as
 its last element, so a stale result is never mistaken for the current one (`sampleRaw`). Lists are
 sent in chunks of 9000 because Desmos lists hold at most 10000 entries.
@@ -109,14 +112,20 @@ skipped.
     `h(a, b) = …`, subscripted parameters included, with the call's arguments put in; two levels
     deep). They are evaluated whenever end dots are on, because their zeros are also exact
     candidates for domain ends (the end of `(x − e) ln(x − e)` is at exactly e, and open), so the
-    zeros are found before the ends are. The slot gets a helper for each (`hd`), so Desmos evaluates them at the same points as
+    zeros are found before the ends are.
+    Names are matched as tokens (`TOK`): Desmos names are single letters or Greek letters with an
+    optional subscript, so `kx` contains x, `\pi\theta` contains θ and `x_{1}` does not contain x.
+    The same test decides which sides of a condition are bounds (those without the curve's own
+    variable). Expressions using a sum's or a list comprehension's index are skipped, and any
+    denominator helper Desmos doesn't answer within 250 ms of the curve's is dropped. The slot gets a helper for each (`hd`), so Desmos evaluates them at the same points as
     the curve. In the coarse sample, a sign change, or a dip in |denominator| much deeper than a
     smooth minimum (for (x − e)², which touches zero), is narrowed down (`rootPts` a round). A
     sign change through infinity (the denominator's own asymptote) and a dip that stays above
     zero are dropped. Then the 129 doubles around the estimate are tried for one where Desmos
     gets exactly 0. That finds holes at e, ln 2 or 0.73 at any zoom. If no double gives 0, the
     estimate is used and marked inexact: Desmos draws straight through it, but it still gets an
-    open dot. At most `maxRoots` per curve.
+    open dot, unless the denominator is in a piecewise definition and the curve is defined at
+    every double tried (the branch it is in doesn't apply there). At most `maxRoots` per curve.
   - Each such point c is evaluated at c ± δ, 10δ and 100δ. A one-sided limit is settled if the
     values agree to within 1.5 px and the differences shrink towards c. If both limits are
     settled and agree, an undefined c is a hole (open dot) and a c off the limit is a single point
@@ -262,7 +271,7 @@ node tests/browser-test.mjs chrome     # one browser
 The test starts the installed Chrome and Firefox headless, each with a new temporary profile, and
 loads the extension. In Chrome it uses Puppeteer's `enableExtensions`; in Firefox,
 `browser.installExtension`. It then opens desmos.com/calculator (so it needs a network connection)
-and checks 30 things in each browser:
+and checks 33 things in each browser:
 
 - the extension runs and its settings arrive
 - arrowheads for `y = 1/x` with Ends
@@ -276,6 +285,8 @@ and checks 30 things in each browser:
 - a hole from a log, (x − e) ln|x − e|, and an open end at e for (x − e) ln(x − e)
 - a hole inside a function of two variables
 - holes and jumps on a parametric curve, and a hole on a polar curve
+- a bound set by a slider named t, a hole where kx − ke is zero, and no dot where a piecewise
+  branch that doesn't apply has a zero
 - new expressions get the same automatic colours with the add-on on as without
 - a square wave gets no arrows at its jumps, and an end at `x ≤ 7π/6` gets a closed dot
 - arrow tips exactly on the screen edge

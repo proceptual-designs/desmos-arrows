@@ -181,6 +181,29 @@ try {
     lp.p2.c === '-0.5,-4 -1.5,-5 -2,-6 0.5,-3 1.5,-2 2.5,-1 3,-1', JSON.stringify([lp.p1, lp.p2]));
   check('a polar curve gets its hole', lp.p3.o === '1.6209,2.5244', lp.p3.o);
 
+  // names: a bound set by a slider called t, a product kx, and a denominator in a branch that
+  // doesn't apply where it is zero
+  const nm = await page.evaluate(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const lat = (id) => (Calc.getState().expressions.list.find((e) => e.id === id) || {}).latex || '';
+    const pts = (s) => [...s.matchAll(/\\left\((-?[\d.]+),(-?[\d.]+)\\right\)/g)].map((m) => `${+(+m[1]).toFixed(4)},${+(+m[2]).toFixed(4)}`).sort().join(' ');
+    Calc.setMathBounds({ left: -10, right: 10, bottom: -8, top: 8 });
+    Calc.setExpression({ id: 'nt', latex: 't=1.2345' });
+    Calc.setExpression({ id: 'nk', latex: 'k=2' });
+    Calc.setExpression({ id: 'n1', latex: 'y=x^{2}\\left\\{x<t\\right\\}' });
+    Calc.setExpression({ id: 'n2', latex: 'y=\\frac{\\sin\\left(kx-ke\\right)}{kx-ke}' });
+    Calc.setExpression({ id: 'n3', latex: 'y=\\left\\{x<0:\\frac{1}{x^{2}-2},x\\right\\}' });
+    await sleep(500);
+    for (const id of ['n1', 'n2', 'n3']) desmosArrows.set(id, { dots: true });
+    await sleep(4000);
+    const r = { t: pts(lat('arw_o_n1')), tc: pts(lat('arw_c_n1')), k: pts(lat('arw_o_n2')), p: pts(lat('arw_o_n3')) };
+    for (const id of ['n1', 'n2', 'n3', 'nt', 'nk']) Calc.removeExpression({ id });
+    return r;
+  });
+  check('a bound set by a slider t gets Desmos\'s value (x < t: open)', nm.t === '1.2345,1.524' && !nm.tc, `open ${nm.t}; closed ${nm.tc}`);
+  check('a hole where kx − ke is zero', nm.k === '2.7183,1', nm.k);
+  check('no stray dot where a branch that doesn\'t apply has a zero (√2)', !/1\.4142/.test(nm.p), nm.p);
+
   // a square wave with Ends: Desmos draws no line across its jumps, so they get no arrows; only
   // the left end, where y = 0 leaves the screen, gets one. And an end at 7π/6 is tested at
   // exactly Desmos's value of 7π/6, so "x ≤ 7π/6" gets a closed dot.
