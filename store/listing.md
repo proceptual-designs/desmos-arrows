@@ -25,7 +25,7 @@ Open a curve's style menu and choose, under the line style:
 
 END DOTS
 Switch on end dots to mark where a graph stops: a closed dot if the end point is included, an open dot if it isn't. The extension works this out from the curve itself, so y = √x {x < 4} gets a closed dot at (0, 0) and an open dot at (4, 2).
-Jumps and holes are marked too: floor(x) gets a closed dot where each step starts and an open dot where the one before ends, and (x² − 1)/(x − 1) gets an open dot at its missing point (1, 2).
+Jumps and holes are marked too, on every kind of curve: floor(x) gets a closed dot where each step starts and an open dot where the one before ends, and (x² − 1)/(x − 1) gets an open dot at its missing point (1, 2).
 
 SIZES
 Arrow size and dot size follow the curve's line width, or you can set them yourself under the line width.
@@ -37,7 +37,7 @@ WORKS WITH YOUR GRAPHS
 • The extension's own edits never enter the undo history, so Ctrl+Z only undoes your changes.
 
 SETTINGS
-Click the toolbar icon to choose whether the folder of generated expressions is marked as a Desmos "secret" folder, and how often arrows and dots redraw while you pan or zoom.
+Click the toolbar icon to choose whether the folder of generated expressions is marked as a Desmos "secret" folder, whether jumps and holes get dots, and how often arrows and dots redraw while you pan or zoom.
 
 PRIVACY
 The extension collects no data. It only stores its three settings in your browser, and only runs on desmos.com/calculator.
@@ -112,5 +112,5 @@ there.
 ```
 No build step: the uploaded files are the source (also at https://github.com/proceptual-designs/desmos-arrows).
 To try it: open https://www.desmos.com/calculator, type y=1/x, open the curve's style menu (long-press the coloured icon next to the expression) and choose "Ends" under the line style. Arrowheads appear where the graph leaves the screen. Turn on the end-dot button and try y=\sqrt{x}\{x<4\} for a closed dot at (0,0) and an open dot at (4,2).
-content.js runs in the page's main world ("world": "MAIN") because it needs the page's Desmos calculator object (window.Calc); bridge.js runs in the isolated world and passes the two settings from storage.sync to the page as data attributes.
+content.js runs in the page's main world ("world": "MAIN") because it needs the page's Desmos calculator object (window.Calc); bridge.js runs in the isolated world and passes the three settings from storage.sync to the page as data attributes.
 ```
