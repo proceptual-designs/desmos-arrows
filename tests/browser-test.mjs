@@ -225,6 +225,29 @@ try {
   check('a square wave gets no arrows at its jumps', sq.arrows === 1, `${sq.arrows} arrows`);
   check('an end at x ≤ 7π/6 gets a closed dot', sq.closed === 2 && sq.open === 0, `closed ${sq.closed}, open ${sq.open}`);
 
+  // Desmos fills an open dot with the background, but draws in list order: without the folder's
+  // inFrontOfEverything flag, a curve added after the add-on's folder would show through its dots
+  const fill = await page.evaluate(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const bounds = { left: -3, right: 3, bottom: -3, top: 4 };
+    Calc.setMathBounds(bounds);
+    Calc.setExpression({ id: 'w1', latex: 'y=x\\left\\{x<2\\right\\}', lineWidth: '5' });
+    await sleep(500);
+    desmosArrows.set('w1', { dots: true });
+    await sleep(3000);
+    Calc.setExpression({ id: 'w2', latex: 'y=2', lineWidth: '5' });   // after the folder
+    await sleep(1000);
+    const ids = Calc.getExpressions().map((e) => e.id);
+    const url = await new Promise((r) => Calc.asyncScreenshot({ width: 600, height: 700, targetPixelRatio: 1, mathBounds: bounds }, r));
+    const img = new Image(); img.src = url; await img.decode();
+    const cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height;
+    const g = cv.getContext('2d'); g.drawImage(img, 0, 0);
+    const px = [...g.getImageData(Math.round((2 + 3) / 6 * img.width), Math.round((4 - 2) / 7 * img.height), 1, 1).data];
+    Calc.removeExpression({ id: 'w1' }); Calc.removeExpression({ id: 'w2' });
+    return { after: ids.indexOf('w2') > ids.indexOf('arw_folder'), px: px.join() };
+  });
+  check('open dots are drawn over curves listed after the folder', fill.after && fill.px === '255,255,255,255', `curve after folder: ${fill.after}, dot centre ${fill.px}`);
+
   // rebuilding the add-on's folder must not reset Desmos's colour rotation for new expressions
   const colours = await page.evaluate(async () => {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
