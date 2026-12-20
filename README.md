@@ -3,8 +3,11 @@
 A browser extension for Chrome and Firefox that adds, per curve, in the
 [Desmos graphing calculator](https://www.desmos.com/calculator):
 
-- **arrowheads** where a graph leaves the screen, and
-- **open or closed dots** where a graph ends (closed if the end point is included, open if not).
+- **arrowheads** where a graph leaves the screen,
+- **open or closed dots** where a graph ends (closed if the end point is included, open if not),
+  and
+- **dots at jumps and holes:** steps such as `floor(x)`, missing points such as (1, 2) on
+  `(x² − 1)/(x − 1)`, and single points off the curve.
 
 An independent project, not affiliated with or endorsed by Desmos Studio. Desmos is a trademark
 of Desmos Studio PBC.
@@ -35,9 +38,10 @@ Open a curve's style menu in desmos.com/calculator. Under the line style:
 - **Arrows:** None (default) / Ends / All
   - *Ends:* only where a branch of the graph leaves for good (the ends of a branch, asymptotes).
   - *All:* everywhere the graph leaves the screen.
-- **End dots:** on or off. Closed where the end point is included, open where it isn't. They also
-  mark jumps, missing points (holes) and single points that sit off the curve, on every kind of
-  curve the extension handles (this can be switched off in the popup).
+- **End dots:** on or off. Closed where the end point is included, open where it isn't.
+- **Jumps and holes:** with end dots on, jumps, missing points (holes) and single points that sit
+  off the curve are marked too, on every kind of curve the extension handles: a closed dot where
+  the curve has a value and an open dot where it doesn't. This can be switched off in the popup.
 
 Under the line width:
 

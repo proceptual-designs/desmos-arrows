@@ -10,12 +10,12 @@ folder; remake them with `npm run store-assets` and `npm run gallery`. Upload `d
 
 **Summary** (132 characters at most for Chrome; it is the manifest's `description`):
 
-> Per-curve arrowheads where a Desmos graph leaves the screen (None / Ends / All) and open or closed dots where a graph ends.
+> Per-curve arrowheads where a Desmos graph leaves the screen, open or closed dots where it ends, and dots marking jumps and holes.
 
 **Description:**
 
 ```
-Add arrowheads and end dots to curves in the Desmos graphing calculator (desmos.com/calculator), one curve at a time.
+Add arrowheads, end dots, and dots at jumps and holes to curves in the Desmos graphing calculator (desmos.com/calculator), one curve at a time.
 
 ARROWS
 Open a curve's style menu and choose, under the line style:
@@ -25,7 +25,13 @@ Open a curve's style menu and choose, under the line style:
 
 END DOTS
 Switch on end dots to mark where a graph stops: a closed dot if the end point is included, an open dot if it isn't. The extension works this out from the curve itself, so y = √x {x < 4} gets a closed dot at (0, 0) and an open dot at (4, 2).
-Jumps and holes are marked too, on every kind of curve: floor(x) gets a closed dot where each step starts and an open dot where the one before ends, and (x² − 1)/(x − 1) gets an open dot at its missing point (1, 2).
+
+JUMPS AND HOLES
+With end dots on, the extension also finds where a graph jumps, has a missing point, or has a single point off the curve, and marks it the way you would by hand, on every kind of curve:
+• Steps and jumps: floor(x) gets a closed dot where each step starts and an open dot where the one before ends.
+• Holes: (x² − 1)/(x − 1) gets an open dot at its missing point (1, 2), and so does tan(x)/x at (0, 1).
+• Single points: a function defined differently at one point gets a closed dot there and an open dot in the gap.
+This can be switched off in the toolbar popup.
 
 SIZES
 Arrow size and dot size follow the curve's line width, or you can set them yourself under the line width.
@@ -85,7 +91,7 @@ lines are easy to see). The behaviour gallery (`gallery/`, 1280×800, captions b
 
 **Privacy practices**
 
-- Single purpose: Adds arrowheads and open or closed end dots to curves in the Desmos graphing calculator.
+- Single purpose: Adds arrowheads, open or closed end dots, and dots at jumps and holes to curves in the Desmos graphing calculator.
 - Permission justification, `storage`: Keeps the extension's three settings (whether to hide its folder, whether to mark jumps and holes, and the redraw delay) in browser storage.
 - Host permission justification (the content scripts run on `https://www.desmos.com/calculator*`): The extension draws arrows and dots inside the Desmos calculator page, so it must run on that page. It runs on no other site.
 - Remote code: No, I am not using remote code.
@@ -111,6 +117,6 @@ lines are easy to see). The behaviour gallery (`gallery/`, 1280×800, captions b
 
 ```
 No build step: the uploaded files are the source (also at https://github.com/proceptual-designs/desmos-arrows).
-To try it: open https://www.desmos.com/calculator, type y=1/x, open the curve's style menu (long-press the coloured icon next to the expression) and choose "Ends" under the line style. Arrowheads appear where the graph leaves the screen. Turn on the end-dot button and try y=\sqrt{x}\{x<4\} for a closed dot at (0,0) and an open dot at (4,2).
+To try it: open https://www.desmos.com/calculator, type y=1/x, open the curve's style menu (long-press the coloured icon next to the expression) and choose "Ends" under the line style. Arrowheads appear where the graph leaves the screen. Turn on the end-dot button and try y=\sqrt{x}\{x<4\} for a closed dot at (0,0) and an open dot at (4,2), or y=floor(x) for dots at each jump.
 content.js runs in the page's main world ("world": "MAIN") because it needs the page's Desmos calculator object (window.Calc); bridge.js runs in the isolated world and passes the three settings from storage.sync to the page as data attributes.
 ```
