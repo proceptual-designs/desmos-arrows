@@ -43,7 +43,7 @@
     lenPx: 16,            // arrowhead length along the curve, px (at default thickness)
     halfPx: 8,            // arrowhead half-width, px
     defaultLW: 2.5,
-    defaultPointSize: 9,
+    defaultPointSize: 12, // end-dot size at default thickness (Desmos's own points are 9)
     polarDefault: [0, 12 * Math.PI],
     paramDefault: [0, 1],
     debounceMs: 50,       // redraw delay when the extension's setting is not available
@@ -931,7 +931,7 @@
     const n = idsFor(r.en.id), e = r.en.expr;
     const lw = parseFloat(e.lineWidth) || CFG.defaultLW;
     const ds = r.en.settings.dotSize;
-    const ps = ds ? fmt(ds) : lw > CFG.defaultLW ? fmt(autoDot(lw)) : '';
+    const ps = fmt(ds || autoDot(lw));
     const color = e.color || '#000000', op = e.lineOpacity || '';
     const A = r.arrows;
     const poly = A.length

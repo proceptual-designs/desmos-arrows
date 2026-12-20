@@ -58,12 +58,14 @@ try {
     return {
       arrowsT1: (get('arw_a_t1').latex || '').includes('polygon'),
       dotsT2: [get('arw_c_t2').latex || '', get('arw_o_t2').latex || ''],
+      dotSizeT2: `${get('arw_c_t2').pointSize} ${get('arw_o_t2').pointSize}`,
       folderSecret: get('arw_folder').secret === true,
       foldersInList: document.querySelectorAll('.dcg-expressionfolder').length,
     };
   });
   check('arrowheads generated for y = 1/x (Ends)', r.arrowsT1);
   check('end dots generated for sqrt(x), x < 4', !!(r.dotsT2[0] || r.dotsT2[1]), 'closed: ' + (r.dotsT2[0] ? 'yes' : 'no') + ', open: ' + (r.dotsT2[1] ? 'yes' : 'no'));
+  check('end dots are size 12 at the default line width', r.dotSizeT2 === '12 12', r.dotSizeT2);
   check('folder is secret and left out of the list', r.folderSecret && r.foldersInList === 0);
 
   // ends at numbers without a finite decimal: x <= -4/3 is included (closed), -6 < x is not (open);

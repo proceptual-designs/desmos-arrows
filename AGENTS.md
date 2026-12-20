@@ -280,11 +280,11 @@ node tests/browser-test.mjs chrome     # one browser
 The test starts the installed Chrome and Firefox headless, each with a new temporary profile, and
 loads the extension. In Chrome it uses Puppeteer's `enableExtensions`; in Firefox,
 `browser.installExtension`. It then opens desmos.com/calculator (so it needs a network connection)
-and checks 38 things in each browser:
+and checks 39 things in each browser:
 
 - the extension runs and its settings arrive
 - arrowheads for `y = 1/x` with Ends
-- a closed dot at (0, 0) and an open dot at (4, 2) for `√x` with `x < 4`
+- a closed dot at (0, 0) and an open dot at (4, 2) for `√x` with `x < 4`, both size 12
 - the folder is secret and not in the expression list
 - ends at -4/3 and 2π get the right dots (closed for `≤`, open for `<`)
 - dots at the jumps of `floor(x)` and at the hole of `(x²−1)/(x−1)`
