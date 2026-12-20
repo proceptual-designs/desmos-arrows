@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Arrows & End Dots for Desmos",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Per-curve arrowheads where a Desmos graph leaves the screen, open or closed dots where it ends, and dots marking jumps and holes.",
   "minimum_chrome_version": "111",
   "browser_specific_settings": {

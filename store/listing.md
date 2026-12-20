@@ -113,6 +113,15 @@ lines are easy to see). The behaviour gallery (`gallery/`, 1280×800, captions b
 - Privacy policy: none (no data collected; declared in the manifest as `data_collection_permissions: none`).
 - Source code: not needed. The extension has no build step and no minified or generated code; the zip is the source.
 
+**Release notes** (asked for with each new version):
+
+```
+0.1.1
+• New icon with a clear background, so it looks right on light and dark toolbars.
+• End dots are a little bigger by default (size 12, up from Desmos's 9); you can still set a size per curve.
+• A curve added after you turn dots on no longer shows through the open dots: the add-on's drawings are kept after your expressions, while labels and points you can drag stay on top.
+```
+
 **Notes to reviewer:**
 
 ```
