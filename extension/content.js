@@ -893,16 +893,19 @@
   let cachePath = location.pathname;
   let pendingRebuild = false;
   const menuOpen = () => !!document.querySelector('.dcg-expressions-options-menu');
+  // someone is typing (Desmos's math fields are textareas) or has a style menu open: setState
+  // would take the focus away or close the menu
+  const busy = () => {
+    const a = document.activeElement;
+    return menuOpen() || !!a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT' || a.isContentEditable);
+  };
 
   function rebuild(enabled) {
     const st = Calc.getState();
     const keep = st.expressions.list.filter((e) => !isOurs(e));
     const ours = [
-      // a "secret" folder is left out of the expression list, but its contents still draw.
-      // inFrontOfEverything (Desmos's own folder flag, not in its public API) draws the contents
-      // over every other expression, so no curve shows through an open dot (Desmos fills those
-      // with the background) wherever it sits in the list
-      { type: 'folder', id: FOLDER, title: 'Arrows & end dots (add-on)', collapsed: true, secret: hideFolder(), inFrontOfEverything: true },
+      // a "secret" folder is left out of the expression list, but its contents still draw
+      { type: 'folder', id: FOLDER, title: 'Arrows & end dots (add-on)', collapsed: true, secret: hideFolder() },
       { type: 'text', id: NOTE, folderId: FOLDER, text: NOTE_TEXT },
     ];
     for (const en of enabled) {
@@ -961,12 +964,21 @@
     const ours = st.filter(isOurs);
     const ok = ours.length === expected.length &&
       ours.every((e, j) => e.id === expected[j] &&
-        (e.id === FOLDER ? !!e.secret === hideFolder() && e.inFrontOfEverything === true : e.folderId === FOLDER));
-    if (!ok) {
-      if (menuOpen()) { pendingRebuild = true; return; }   // setState would close the menu
-      rebuild(enabled);
-      await sleep(50);
-      st = Calc.getState().expressions.list;
+        (e.id === FOLDER ? !!e.secret === hideFolder() : e.folderId === FOLDER));
+    // Desmos draws in list order, and fills an open dot with the background: a curve listed after
+    // the folder (Desmos adds new expressions at the end) would show through the dots and cover
+    // the arrows. So the folder is kept last, moved there at a quiet moment; meanwhile the drawing
+    // goes on. (Labels and movable points are drawn after every curve, so they stay on top.)
+    const last = st.slice(st.length - ours.length).every(isOurs);
+    if (!ok || !last) {
+      if (ok ? busy() : menuOpen()) {
+        pendingRebuild = true;
+        if (!ok) return;          // the drawing needs the structure
+      } else {
+        rebuild(enabled);
+        await sleep(50);
+        st = Calc.getState().expressions.list;
+      }
     }
     if (!enabled.length) return;
 
@@ -1282,7 +1294,7 @@
   function injectMenu() {
     const menu = document.querySelector('.dcg-expressions-options-menu');
     if (!menu) {
-      if (pendingRebuild) { pendingRebuild = false; refresh(); }
+      if (pendingRebuild && !busy()) { pendingRebuild = false; refresh(); }
       return;
     }
     const c = Calc.controller;
@@ -1318,6 +1330,11 @@
     new MutationObserver(() => {
       if (!raf) raf = requestAnimationFrame(() => { raf = 0; injectMenu(); });
     }).observe(document.body, { childList: true, subtree: true });
+    // a rebuild put off while someone was typing runs once the focus has left the field (and not
+    // just moved to the next one)
+    document.addEventListener('focusout', () => setTimeout(() => {
+      if (pendingRebuild && !busy()) { pendingRebuild = false; refresh(); }
+    }, 0), true);
     schedule();
   }
 

@@ -158,10 +158,14 @@ All tuning constants are in `CFG` at the top of `content.js`, and are exposed in
   of the expression list, but shows them when its author features are on
   (`Calc.settings.authorFeatures`), which is probably the case for a logged-in user editing their
   own graph. This has not been checked while logged in.
-- **Drawn on top:** the folder has Desmos's `inFrontOfEverything` flag (the folder option DesModder
-  calls "draw on top"), so its contents draw over every other expression. Desmos fills an open dot
-  with the background, but draws in list order, so otherwise a curve listed after the folder (added
-  later, say) would show through the dots and cover the arrows.
+- **The folder is kept last.** Desmos draws curves in list order and fills an open dot with the
+  background, so a curve listed after the folder would show through the dots and cover the
+  arrows. Desmos adds new expressions at the end, so `update()` moves the folder back to the end
+  with a rebuild, but only when nobody is typing (no text field has focus) and no style menu is
+  open (`busy`); until then the drawing goes on, and a `focusout` listener retries.
+  Desmos draws labels and movable points after every curve, so they stay on top of the arrows and
+  dots. Desmos's folder flag `inFrontOfEverything` (DesModder's "draw on top") is deliberately
+  not used: it would draw the add-on's arrows and dots over those too.
 
 ### Keeping out of the user's way
 
@@ -171,9 +175,9 @@ All tuning constants are in `CFG` at the top of `content.js`, and are exposed in
 - **Colours:** Desmos gives each new expression the next colour in its rotation. `setState` would
   restart the rotation, so `rebuild` puts it back afterwards.
 - **Structure vs content:** `update()` compares the expected list of `arw_` expressions (ids,
-  order, folder membership, secret flag) with the graph. Only if they differ does it rebuild the
-  structure with one `Calc.setState` (`rebuild`). Otherwise it changes only the expressions whose
-  values changed, with `Calc.setExpressions`.
+  order, folder membership, secret flag) with the graph, and checks they are last in the list.
+  Only if not does it rebuild the structure with one `Calc.setState` (`rebuild`). Otherwise it
+  changes only the expressions whose values changed, with `Calc.setExpressions`.
 - **Open menus:** `setState` closes an open style menu, so a rebuild is deferred while one is open
   (`pendingRebuild`) and runs when it closes.
 - **Redraw throttle:** redraws are throttled, not debounced. While you pan or drag a slider the
@@ -220,8 +224,6 @@ breaks after a Desmos update, look here first:
   if missing, edits still work but would enter the undo history)
 - `Calc.controller.getOpenItemMenu()` (which curve's menu is open)
 - `Calc.expressionAnalysis` (skip curves with errors)
-- the folder state flag `inFrontOfEverything` (draws the folder's contents on top; if Desmos drops
-  it, curves listed after the folder show through open dots)
 - `Calc.controller.listModel.colorIdx` (Desmos's place in its colour rotation: `setState` resets
   it, so `rebuild` restores it; if missing, new expressions may start the rotation again)
 - CSS classes: `.dcg-expressions-options-menu`, `.dcg-line-segmented-option`,
@@ -277,7 +279,7 @@ node tests/browser-test.mjs chrome     # one browser
 The test starts the installed Chrome and Firefox headless, each with a new temporary profile, and
 loads the extension. In Chrome it uses Puppeteer's `enableExtensions`; in Firefox,
 `browser.installExtension`. It then opens desmos.com/calculator (so it needs a network connection)
-and checks 34 things in each browser:
+and checks 38 things in each browser:
 
 - the extension runs and its settings arrive
 - arrowheads for `y = 1/x` with Ends
@@ -295,7 +297,10 @@ and checks 34 things in each browser:
   branch that doesn't apply has a zero
 - new expressions get the same automatic colours with the add-on on as without
 - a square wave gets no arrows at its jumps, and an end at `x ≤ 7π/6` gets a closed dot
-- an open dot is drawn over a curve listed after the folder
+- a curve added after the folder stays put while a math field has focus, then moves above the
+  folder, and an open dot it crosses is filled with the background, on screen in light and dark
+  mode as well as in an exported image
+- a movable point on an open dot is drawn over it and can be dragged with the mouse
 - arrow tips exactly on the screen edge
 - an exported image gets arrows at its own edges, and the screen's arrows are back by the time
   the image is handed over

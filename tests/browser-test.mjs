@@ -225,8 +225,9 @@ try {
   check('a square wave gets no arrows at its jumps', sq.arrows === 1, `${sq.arrows} arrows`);
   check('an end at x ≤ 7π/6 gets a closed dot', sq.closed === 2 && sq.open === 0, `closed ${sq.closed}, open ${sq.open}`);
 
-  // Desmos fills an open dot with the background, but draws in list order: without the folder's
-  // inFrontOfEverything flag, a curve added after the add-on's folder would show through its dots
+  // Desmos fills an open dot with the background, but draws in list order: a curve added after the
+  // add-on's folder would show through its dots, so the folder is moved back to the end, but not
+  // while someone is typing
   const fill = await page.evaluate(async () => {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const bounds = { left: -3, right: 3, bottom: -3, top: 4 };
@@ -235,18 +236,68 @@ try {
     await sleep(500);
     desmosArrows.set('w1', { dots: true });
     await sleep(3000);
+    const order = () => { const ids = Calc.getExpressions().map((e) => e.id); return ids.indexOf('w2') < ids.indexOf('arw_folder'); };
+    const field = document.querySelector('.dcg-expressionitem textarea') || document.querySelector('textarea');
+    field.focus();
     Calc.setExpression({ id: 'w2', latex: 'y=2', lineWidth: '5' });   // after the folder
     await sleep(1000);
-    const ids = Calc.getExpressions().map((e) => e.id);
+    const whileTyping = order();
+    field.blur();
+    await sleep(1000);
+    const before = order();
     const url = await new Promise((r) => Calc.asyncScreenshot({ width: 600, height: 700, targetPixelRatio: 1, mathBounds: bounds }, r));
     const img = new Image(); img.src = url; await img.decode();
     const cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height;
     const g = cv.getContext('2d'); g.drawImage(img, 0, 0);
     const px = [...g.getImageData(Math.round((2 + 3) / 6 * img.width), Math.round((4 - 2) / 7 * img.height), 1, 1).data];
-    Calc.removeExpression({ id: 'w1' }); Calc.removeExpression({ id: 'w2' });
-    return { after: ids.indexOf('w2') > ids.indexOf('arw_folder'), px: px.join() };
+    const dot = Calc.mathToPixels({ x: 2, y: 2 }), box = document.querySelector('.dcg-container').getBoundingClientRect();
+    return { focused: field.tagName, whileTyping, before, px: px.join(), x: Math.round(box.left + dot.x), y: Math.round(box.top + dot.y) };
   });
-  check('open dots are drawn over curves listed after the folder', fill.after && fill.px === '255,255,255,255', `curve after folder: ${fill.after}, dot centre ${fill.px}`);
+  check('a new curve stays put while typing, then moves above the folder', fill.focused === 'TEXTAREA' && !fill.whileTyping && fill.before,
+    `while typing: ${fill.whileTyping ? 'above' : 'below'}, after: ${fill.before ? 'above' : 'below'}`);
+  check('open dots are drawn over that curve', fill.px === '255,255,255,255', `dot centre ${fill.px}`);
+
+  // the same on screen, in light and in dark mode (reversed colours): the dot's centre is the
+  // background, not the line crossing it
+  const screenPx = async (x, y) => {
+    await page.mouse.move(5, 5);
+    await sleep(300);
+    const b64 = await page.screenshot({ clip: { x, y, width: 1, height: 1 }, encoding: 'base64' });
+    return page.evaluate(async (b) => {
+      const img = new Image(); img.src = 'data:image/png;base64,' + b; await img.decode();
+      const cv = document.createElement('canvas'); cv.width = cv.height = 1;
+      const g = cv.getContext('2d'); g.drawImage(img, 0, 0);
+      return [...g.getImageData(0, 0, 1, 1).data].slice(0, 3);
+    }, b64);
+  };
+  const light = await screenPx(fill.x, fill.y);
+  await page.evaluate(async () => { Calc.updateSettings({ invertedColors: true }); await new Promise((r) => setTimeout(r, 1000)); });
+  const dark = await screenPx(fill.x, fill.y);
+  await page.evaluate(() => Calc.updateSettings({ invertedColors: false }));
+  check('on screen, the open dot is filled with the background (light and dark)',
+    light.every((c) => c > 245) && dark.every((c) => c < 60), `light ${light}, dark ${dark}`);
+
+  // a movable point on the dot is drawn over it (Desmos draws movable points after every curve)
+  // and can be dragged with the mouse
+  await page.evaluate(async () => {
+    Calc.setExpression({ id: 'wa', latex: 'a=2' }); Calc.setExpression({ id: 'wb', latex: 'b=2' });
+    Calc.setExpression({ id: 'wp', latex: '\\left(a,b\\right)', color: '#c74440' });
+    await new Promise((r) => setTimeout(r, 1000));
+  });
+  const onTop = await screenPx(fill.x, fill.y);
+  check('a movable point on an open dot is drawn over it', onTop[0] > 150 && onTop[1] < 120 && onTop[2] < 120, `centre ${onTop}`);
+  await page.mouse.move(fill.x, fill.y);
+  await page.mouse.down();
+  await page.mouse.move(fill.x - 60, fill.y + 60, { steps: 10 });
+  await page.mouse.up();
+  await sleep(500);
+  const dragged = await page.evaluate(() => {
+    const get = (id) => Calc.getExpressions().find((e) => e.id === id).latex;
+    const r = `${get('wa')} ${get('wb')}`;
+    for (const id of ['w1', 'w2', 'wa', 'wb', 'wp']) Calc.removeExpression({ id });
+    return r;
+  });
+  check('a point on an open dot can be dragged', dragged !== 'a=2 b=2', dragged);
 
   // rebuilding the add-on's folder must not reset Desmos's colour rotation for new expressions
   const colours = await page.evaluate(async () => {
