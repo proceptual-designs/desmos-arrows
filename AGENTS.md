@@ -17,10 +17,11 @@ extension/            everything that ships; this folder is the extension and th
   bridge.js           isolated-world content script: reads settings from storage, passes them on
   content.js          main-world content script: all the logic (about 1300 lines, one IIFE)
   popup.html/.js      toolbar popup: hide the folder, mark jumps and holes, redraw delay
-  icons/              16, 32, 48, 128 px
+  icons/              16, 32, 48, 128 px, clear background (made by store/make-icons.mjs)
 tests/browser-test.mjs  end-to-end test in real Chrome and Firefox (Puppeteer)
 store/                store listing text and form answers (listing.md), images, and the scripts that make
-                      them (make-assets.mjs: store images; make-gallery.mjs: gallery/ of behaviours)
+                      them (make-assets.mjs: store images; make-gallery.mjs: gallery/ of behaviours;
+                      make-icons.mjs: the extension's icons, drawn as SVG, `npm run icons`)
 package.json          dev tooling only: web-ext and puppeteer-core; the extension has no build step
 dist/                 build output (git-ignored)
 ```

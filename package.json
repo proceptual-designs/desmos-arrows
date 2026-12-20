@@ -10,7 +10,8 @@
     "build": "web-ext lint --warnings-as-errors && web-ext build --overwrite-dest",
     "test": "node tests/browser-test.mjs",
     "store-assets": "node store/make-assets.mjs",
-    "gallery": "node store/make-gallery.mjs"
+    "gallery": "node store/make-gallery.mjs",
+    "icons": "node store/make-icons.mjs"
   },
   "webExt": {
     "sourceDir": "extension",
