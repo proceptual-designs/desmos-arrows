@@ -908,11 +908,19 @@
     return menuOpen() || pointerDown || !!a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT' ||
       a.isContentEditable || !!(a.closest && a.closest('.dcg-math-field, .dcg-mq-editable-field')));
   };
+  // a rebuild put off is retried every 200 ms until it can run. Waiting for events isn't enough:
+  // when a tap on a curve ends the editing, Desmos removes the math field, and Firefox sends no
+  // focusout for a focused element that is removed
+  let retryTimer = 0;
   function retryPending() {
-    if (pendingStructure ? !menuOpen() : pendingOrder && !busy()) {
-      pendingStructure = pendingOrder = false;
-      refresh();
-    }
+    if (retryTimer) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = 0;
+      if (pendingStructure ? !menuOpen() : pendingOrder && !busy()) {
+        pendingStructure = pendingOrder = false;
+        refresh();
+      } else if (pendingStructure || pendingOrder) retryPending();
+    }, 200);
   }
   // a user expression drawn after the add-on's: a visible curve or region. Points and sliders
   // are left where they are (Desmos draws movable points last anyway, and a point the user put
@@ -1005,8 +1013,9 @@
     const move = ok && (stray || drawn && fi >= 0 && st.slice(fi + 1).some((e) => !isOurs(e) && coversOurs(e)));
     if (!ok || move) {
       if (ok ? busy() : menuOpen()) {
-        if (ok) pendingOrder = true;
-        else { pendingStructure = true; return; }   // the drawing needs the structure
+        if (ok) pendingOrder = true; else pendingStructure = true;
+        retryPending();
+        if (!ok) return;          // the drawing needs the structure
       } else {
         rebuild(enabled);
         await sleep(50);
@@ -1327,10 +1336,7 @@
 
   function injectMenu() {
     const menu = document.querySelector('.dcg-expressions-options-menu');
-    if (!menu) {
-      retryPending();
-      return;
-    }
+    if (!menu) return;
     const c = Calc.controller;
     const om = c && typeof c.getOpenItemMenu === 'function' ? c.getOpenItemMenu() : null;
     const id = om && om.type === 'expression' ? om.id : Calc.selectedExpressionId;
@@ -1364,12 +1370,8 @@
     new MutationObserver(() => {
       if (!raf) raf = requestAnimationFrame(() => { raf = 0; injectMenu(); });
     }).observe(document.body, { childList: true, subtree: true });
-    // a move put off while someone was typing or pressing runs once the focus has left the field
-    // (and not just moved to the next one, which Desmos may do a frame later) and the press is over
-    const later = () => setTimeout(retryPending, 100);
-    document.addEventListener('focusout', later, true);
     document.addEventListener('pointerdown', () => { pointerDown = true; }, true);
-    const up = () => { pointerDown = false; later(); };
+    const up = () => { pointerDown = false; };
     document.addEventListener('pointerup', up, true);
     document.addEventListener('pointercancel', up, true);
     window.addEventListener('blur', up);

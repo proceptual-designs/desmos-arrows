@@ -166,7 +166,9 @@ All tuning constants are in `CFG` at the top of `content.js`, and are exposed in
   drawn. Points and sliders don't count: a point the user lists after the folder stays on top of
   the dots. The move waits until nobody is typing (no math field has focus), pressing (no mouse
   button or touch is down: setState would cut a pan or drag short) or in a style menu (`busy`);
-  until then the drawing goes on, and `focusout` and `pointerup` listeners retry 100 ms later.
+  until then the drawing goes on, and the move is retried every 200 ms (`retryPending`). Focus
+  events aren't enough: when a tap on a curve ends editing on a phone, Desmos removes the math
+  field, and Firefox sends no `focusout` for a focused element that is removed.
   A rebuild keeps what is already drawn, so nothing blinks while it is redrawn.
   Desmos draws labels and movable points after every curve, so they stay on top of the arrows and
   dots. Desmos's folder flag `inFrontOfEverything` (DesModder's "draw on top") is deliberately
@@ -187,7 +189,7 @@ All tuning constants are in `CFG` at the top of `content.js`, and are exposed in
   above). Only if so does it rebuild the structure with one `Calc.setState` (`rebuild`). Otherwise it
   changes only the expressions whose values changed, with `Calc.setExpressions`.
 - **Open menus:** `setState` closes an open style menu, so a rebuild is deferred while one is open
-  (`pendingStructure`) and runs as soon as it closes, even if a field still has focus (the curve
+  (`pendingStructure`) and runs once it has closed (checked every 200 ms), even if a field still has focus (the curve
   just turned on needs it). A deferred move of the folder (`pendingOrder`) waits until `busy` is
   over.
 - **Redraw throttle:** redraws are throttled, not debounced. While you pan or drag a slider the
@@ -330,6 +332,13 @@ It exits non-zero if any check fails. Screenshots go to `tests/screenshots/` (gi
 - Desmos ignores undo clicks sent from a script (`element.click()`), so undo must be tested with
   real input (Puppeteer keyboard or mouse).
 - The tests run logged out, so they do not cover author mode or saving a graph to an account.
+
+On Firefox for Android (by hand; not part of `npm test`): connect the phone over USB with USB
+debugging on, turn on Firefox's Settings → Remote debugging via USB, and run
+`npx web-ext run -t firefox-android --android-device <id from adb devices>`. The add-on is
+installed as a temporary add-on. Check typing with Desmos's keypad, tapping a curve or panning
+straight after, the style menu (long-press the icon), and the popup (Firefox menu → Extensions;
+it opens as a full page).
 
 For a quick manual check in the page console: `desmosArrows.set('<expression id>', {arrows:
 'ends', dots: true})` turns a curve on, `desmosArrows.refresh()` forces a redraw, and

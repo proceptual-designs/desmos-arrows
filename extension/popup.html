@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Arrows &amp; End Dots for Desmos</title>
 <style>
   body { margin: 0; width: 300px; font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: #222; }
@@ -26,6 +27,13 @@
   .slider-row input[type=range] { flex: 1; accent-color: #2d70b3; }
   .slider-row output { width: 52px; text-align: right; font-variant-numeric: tabular-nums; color: #333; }
   footer { padding: 0 14px 12px; color: #888; font-size: 11.5px; }
+  /* Firefox for Android opens the popup as a full page: fill the screen, with larger text */
+  @media (pointer: coarse) {
+    body { width: auto; font-size: 16px; }
+    header h1 { font-size: 17px; }
+    .hint { font-size: 14.5px; }
+    footer { font-size: 14px; }
+  }
 </style>
 </head>
 <body>
