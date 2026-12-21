@@ -162,8 +162,14 @@ All tuning constants are in `CFG` at the top of `content.js`, and are exposed in
 - **The folder is kept last.** Desmos draws curves in list order and fills an open dot with the
   background, so a curve listed after the folder would show through the dots and cover the
   arrows. Desmos adds new expressions at the end, so `update()` moves the folder back to the end
-  with a rebuild, but only when nobody is typing (no text field has focus) and no style menu is
-  open (`busy`); until then the drawing goes on, and a `focusout` listener retries.
+  with a rebuild when a visible curve or region (`coversOurs`) is listed after it and something is
+  drawn. Points and sliders don't count: a point the user lists after the folder stays on top of
+  the dots. The move waits until nobody is typing (no math field has focus), pressing (no mouse
+  button or touch is down: setState would cut a pan or drag short) or in a style menu (`busy`);
+  until then the drawing goes on, and the move is retried every 200 ms (`retryPending`). Focus
+  events aren't enough: when a tap on a curve ends editing on a phone, Desmos removes the math
+  field, and Firefox sends no `focusout` for a focused element that is removed.
+  A rebuild keeps what is already drawn, so nothing blinks while it is redrawn.
   Desmos draws labels and movable points after every curve, so they stay on top of the arrows and
   dots. Desmos's folder flag `inFrontOfEverything` (DesModder's "draw on top") is deliberately
   not used: it would draw the add-on's arrows and dots over those too.
@@ -175,12 +181,17 @@ All tuning constants are in `CFG` at the top of `content.js`, and are exposed in
   an undo step. Ctrl+Z must only ever undo the user's own edits; `npm test` checks this.
 - **Colours:** Desmos gives each new expression the next colour in its rotation. `setState` would
   restart the rotation, so `rebuild` puts it back afterwards.
+- **Rebuilds and helpers:** after a `Calc.setState`, Desmos stops evaluating the existing
+  `HelperExpression`s, so `rebuild` bumps `generation` and every slot is made again (old helpers
+  don't pile up). A slot marked dead stays dead across rebuilds.
 - **Structure vs content:** `update()` compares the expected list of `arw_` expressions (ids,
-  order, folder membership, secret flag) with the graph, and checks they are last in the list.
-  Only if not does it rebuild the structure with one `Calc.setState` (`rebuild`). Otherwise it
+  order, folder membership, secret flag) with the graph, and whether the folder must be moved (see
+  above). Only if so does it rebuild the structure with one `Calc.setState` (`rebuild`). Otherwise it
   changes only the expressions whose values changed, with `Calc.setExpressions`.
 - **Open menus:** `setState` closes an open style menu, so a rebuild is deferred while one is open
-  (`pendingRebuild`) and runs when it closes.
+  (`pendingStructure`) and runs once it has closed (checked every 200 ms), even if a field still has focus (the curve
+  just turned on needs it). A deferred move of the folder (`pendingOrder`) waits until `busy` is
+  over.
 - **Redraw throttle:** redraws are throttled, not debounced. While you pan or drag a slider the
   arrows keep up, redrawing at most once per delay (popup setting, default 50 ms). Each redraw
   reads the latest state, and a redraw is skipped when nothing relevant changed (`signature()`).
@@ -280,7 +291,7 @@ node tests/browser-test.mjs chrome     # one browser
 The test starts the installed Chrome and Firefox headless, each with a new temporary profile, and
 loads the extension. In Chrome it uses Puppeteer's `enableExtensions`; in Firefox,
 `browser.installExtension`. It then opens desmos.com/calculator (so it needs a network connection)
-and checks 39 things in each browser:
+and checks 41 things in each browser:
 
 - the extension runs and its settings arrive
 - arrowheads for `y = 1/x` with Ends
@@ -301,6 +312,7 @@ and checks 39 things in each browser:
 - a curve added after the folder stays put while a math field has focus, then moves above the
   folder, and an open dot it crosses is filled with the background, on screen in light and dark
   mode as well as in an exported image
+- a point added after the folder stays there, and a new curve waits while a mouse button is down
 - a movable point on an open dot is drawn over it and can be dragged with the mouse
 - arrow tips exactly on the screen edge
 - an exported image gets arrows at its own edges, and the screen's arrows are back by the time
@@ -320,6 +332,13 @@ It exits non-zero if any check fails. Screenshots go to `tests/screenshots/` (gi
 - Desmos ignores undo clicks sent from a script (`element.click()`), so undo must be tested with
   real input (Puppeteer keyboard or mouse).
 - The tests run logged out, so they do not cover author mode or saving a graph to an account.
+
+On Firefox for Android (by hand; not part of `npm test`): connect the phone over USB with USB
+debugging on, turn on Firefox's Settings → Remote debugging via USB, and run
+`npx web-ext run -t firefox-android --android-device <id from adb devices>`. The add-on is
+installed as a temporary add-on. Check typing with Desmos's keypad, tapping a curve or panning
+straight after, the style menu (long-press the icon), and the popup (Firefox menu → Extensions;
+it opens as a full page).
 
 For a quick manual check in the page console: `desmosArrows.set('<expression id>', {arrows:
 'ends', dots: true})` turns a curve on, `desmosArrows.refresh()` forces a redraw, and
