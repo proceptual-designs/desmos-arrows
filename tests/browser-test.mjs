@@ -259,6 +259,29 @@ try {
     `while typing: ${fill.whileTyping ? 'above' : 'below'}, after: ${fill.before ? 'above' : 'below'}`);
   check('open dots are drawn over that curve', fill.px === '255,255,255,255', `dot centre ${fill.px}`);
 
+  // a point added after the folder stays there (on top of the dots), and the folder isn't moved
+  // while a mouse button is down (setState would cut a pan or a drag short)
+  const above = (id) => page.evaluate((id) => {
+    const ids = Calc.getExpressions().map((e) => e.id);
+    return ids.indexOf(id) < ids.indexOf('arw_folder');
+  }, id);
+  await page.evaluate(() => Calc.setExpression({ id: 'w3', latex: '\\left(2,2\\right)' }));
+  await sleep(1000);
+  const pointStays = !(await above('w3'));
+  const gp = await page.evaluate(() => { const b = document.querySelector('.dcg-graph-outer, .dcg-grapher').getBoundingClientRect(); return { x: b.left + b.width * 0.8, y: b.top + b.height * 0.8 }; });
+  await page.mouse.move(gp.x, gp.y);
+  await page.mouse.down();
+  await page.evaluate(() => Calc.setExpression({ id: 'w4', latex: 'y=-2' }));
+  await sleep(1000);
+  const whilePressed = await above('w4');
+  await page.mouse.up();
+  await sleep(1000);
+  const afterRelease = await above('w4');
+  await page.evaluate(() => { Calc.removeExpression({ id: 'w3' }); Calc.removeExpression({ id: 'w4' }); });
+  check('a point added after the folder stays after it', pointStays);
+  check('a new curve stays put while the mouse is down, then moves above the folder', !whilePressed && afterRelease,
+    `while pressed: ${whilePressed ? 'above' : 'below'}, after: ${afterRelease ? 'above' : 'below'}`);
+
   // the same on screen, in light and in dark mode (reversed colours): the dot's centre is the
   // background, not the line crossing it
   const screenPx = async (x, y) => {

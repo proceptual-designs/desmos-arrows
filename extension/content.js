@@ -161,9 +161,12 @@
   let generation = 0, nonce = 0, slotSeq = 0;
 
   function slotFor(id, curve, dens) {
-    const key = `${generation}|${curve.kind}|${curve.ex}|${dens.map((d) => d.d).join('|')}`;
+    const what = `${curve.kind}|${curve.ex}|${dens.map((d) => d.d).join('|')}`, key = `${generation}|${what}`;
     let s = slots.get(id);
     if (s && s.key === key) return s;
+    // a rebuild (setState) stops Desmos evaluating the old helpers, so the slot is made again; a
+    // curve it already couldn't evaluate stays skipped rather than waiting out the timeout again
+    const dead = !!s && s.dead && s.what === what;
     if (s) dropSlot(id);
     const n = idsFor(id);
     // a list variable of its own: Desmos can't remove a HelperExpression, so the old slot's helpers
@@ -171,7 +174,7 @@
     const v = n.v.replace(/\}$/, `n${++slotSeq}}`);
     const hl = helperLatex(curve.kind, curve.ex, v);
     s = {
-      key, xId: n.x, v, fails: 0, dead: false,
+      key, what, xId: n.x, v, fails: 0, dead,
       hx: hl.x ? Calc.HelperExpression({ latex: hl.x }) : null,
       hy: hl.y ? Calc.HelperExpression({ latex: hl.y }) : null,
       // each denominator, evaluated at the same points as the curve (for finding holes)
@@ -891,18 +894,46 @@
   // ---------- settings, structure and drawing ----------
   const cache = new Map();          // curve id -> {arrows, dots}
   let cachePath = location.pathname;
-  let pendingRebuild = false;
+  // a rebuild put off: one the drawing needs (a curve turned on while its menu was open), or one
+  // that only moves the folder back to the end
+  let pendingStructure = false, pendingOrder = false;
+  let pointerDown = false;
   const menuOpen = () => !!document.querySelector('.dcg-expressions-options-menu');
-  // someone is typing (Desmos's math fields are textareas) or has a style menu open: setState
-  // would take the focus away or close the menu
+  // someone is typing (Desmos's math fields are textareas, or on touch layouts an element inside
+  // the math field), has a style menu open, or is pressing (a pan, a drag, a long-press, or a
+  // click that has just taken the focus from a field): setState would take the focus away, close
+  // the menu or cut the gesture short
   const busy = () => {
     const a = document.activeElement;
-    return menuOpen() || !!a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT' || a.isContentEditable);
+    return menuOpen() || pointerDown || !!a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT' ||
+      a.isContentEditable || !!(a.closest && a.closest('.dcg-math-field, .dcg-mq-editable-field')));
   };
+  function retryPending() {
+    if (pendingStructure ? !menuOpen() : pendingOrder && !busy()) {
+      pendingStructure = pendingOrder = false;
+      refresh();
+    }
+  }
+  // a user expression drawn after the add-on's: a visible curve or region. Points and sliders
+  // are left where they are (Desmos draws movable points last anyway, and a point the user put
+  // after the folder should stay on top of the dots)
+  function coversOurs(e) {
+    if (e.type !== 'expression' || e.hidden || !e.latex) return false;
+    const an = Calc.expressionAnalysis && Calc.expressionAnalysis[e.id];
+    if (an && (an.isError || !an.isGraphable)) return false;
+    if (parseCurve(e)) return true;
+    const L = e.latex.trim().replace(/^[A-Za-z](?:_\{?[A-Za-z0-9]+\}?)?=/, '');
+    return !/^\\left(\(|\[\\left\()/.test(L);
+  }
 
   function rebuild(enabled) {
     const st = Calc.getState();
-    const keep = st.expressions.list.filter((e) => !isOurs(e));
+    // what is drawn now stays until it is redrawn, so a rebuild doesn't make it blink
+    const had = new Map(st.expressions.list.filter(isOurs).map((e) => [String(e.id), e]));
+    const keep = st.expressions.list.filter((e) => !isOurs(e)).map((e) => {
+      if (e.folderId !== FOLDER) return e;
+      const c = { ...e }; delete c.folderId; return c;   // put in the add-on's folder by hand
+    });
     const ours = [
       // a "secret" folder is left out of the expression list, but its contents still draw
       { type: 'folder', id: FOLDER, title: 'Arrows & end dots (add-on)', collapsed: true, secret: hideFolder() },
@@ -912,9 +943,7 @@
       const n = idsFor(en.id), color = en.expr.color || '#000000';
       ours.push(
         { type: 'expression', id: n.x, folderId: FOLDER, color, latex: `${n.v}=\\left[\\right]`, hidden: true, label: encode(en.settings) },
-        { type: 'expression', id: n.a, folderId: FOLDER, color, latex: '' },
-        { type: 'expression', id: n.c, folderId: FOLDER, color, latex: '' },
-        { type: 'expression', id: n.o, folderId: FOLDER, color, latex: '' },
+        ...[n.a, n.c, n.o].map((id) => ({ color, latex: '', ...had.get(id), type: 'expression', id, folderId: FOLDER })),
       );
     }
     st.expressions.list = keep.concat(enabled.length ? ours : []);
@@ -969,11 +998,15 @@
     // the folder (Desmos adds new expressions at the end) would show through the dots and cover
     // the arrows. So the folder is kept last, moved there at a quiet moment; meanwhile the drawing
     // goes on. (Labels and movable points are drawn after every curve, so they stay on top.)
-    const last = st.slice(st.length - ours.length).every(isOurs);
-    if (!ok || !last) {
+    // (only when something is drawn, so adding sliders and points never rebuilds)
+    const fi = st.findIndex((e) => e.id === FOLDER);
+    const drawn = ours.some((e) => e.type === 'expression' && e.latex && !String(e.id).startsWith(P + 'x_'));
+    const stray = st.some((e) => !isOurs(e) && e.folderId === FOLDER);
+    const move = ok && (stray || drawn && fi >= 0 && st.slice(fi + 1).some((e) => !isOurs(e) && coversOurs(e)));
+    if (!ok || move) {
       if (ok ? busy() : menuOpen()) {
-        pendingRebuild = true;
-        if (!ok) return;          // the drawing needs the structure
+        if (ok) pendingOrder = true;
+        else { pendingStructure = true; return; }   // the drawing needs the structure
       } else {
         rebuild(enabled);
         await sleep(50);
@@ -1010,7 +1043,8 @@
     const all = Calc.getExpressions();
     const ex = all.filter((e) => !isOurs(e)).map((e) =>
       [e.id, e.type, e.latex, e.color, e.hidden, e.lineWidth, e.lineOpacity, e.parametricDomain, e.polarDomain]);
-    return JSON.stringify([g.left, g.right, g.bottom, g.top, ex, all.filter(isOurs).map((e) => e.id), [...cache], location.pathname, hideFolder(), markJumps()]);
+    const fi = all.findIndex((e) => e.id === FOLDER);   // a curve dragged past the folder
+    return JSON.stringify([g.left, g.right, g.bottom, g.top, ex, all.filter(isOurs).map((e) => e.id), fi, [...cache], location.pathname, hideFolder(), markJumps()]);
   }
   function kick() {   // resolves when the graph is up to date
     if (running) { again = true; return running; }
@@ -1294,7 +1328,7 @@
   function injectMenu() {
     const menu = document.querySelector('.dcg-expressions-options-menu');
     if (!menu) {
-      if (pendingRebuild && !busy()) { pendingRebuild = false; refresh(); }
+      retryPending();
       return;
     }
     const c = Calc.controller;
@@ -1330,11 +1364,15 @@
     new MutationObserver(() => {
       if (!raf) raf = requestAnimationFrame(() => { raf = 0; injectMenu(); });
     }).observe(document.body, { childList: true, subtree: true });
-    // a rebuild put off while someone was typing runs once the focus has left the field (and not
-    // just moved to the next one)
-    document.addEventListener('focusout', () => setTimeout(() => {
-      if (pendingRebuild && !busy()) { pendingRebuild = false; refresh(); }
-    }, 0), true);
+    // a move put off while someone was typing or pressing runs once the focus has left the field
+    // (and not just moved to the next one, which Desmos may do a frame later) and the press is over
+    const later = () => setTimeout(retryPending, 100);
+    document.addEventListener('focusout', later, true);
+    document.addEventListener('pointerdown', () => { pointerDown = true; }, true);
+    const up = () => { pointerDown = false; later(); };
+    document.addEventListener('pointerup', up, true);
+    document.addEventListener('pointercancel', up, true);
+    window.addEventListener('blur', up);
     schedule();
   }
 
